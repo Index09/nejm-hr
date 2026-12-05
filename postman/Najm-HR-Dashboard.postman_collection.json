@@ -1,0 +1,4996 @@
+{
+  "info": {
+    "_postman_id": "najm-hr-dashboard",
+    "name": "Najm HR — Dashboard",
+    "description": "The web dashboard, one folder per screen in the sidebar.\n\n**Start here:** run `Login` in *Session* as the owner. It stores `{{token}}`,\nthen run the three requests in *Pick ids* so the `{{...Id}}` variables point\nat real seeded rows.\n\nEvery screen is permission-gated: the role string on the user is looked up in\nthe `roles` collection on each request, so changing a role card takes effect\nat once. A refusal is `403 PERMISSION_DENIED`.\n\nPaging: every list takes `?page=` only — the size is fixed at 20. Lists reply\nwith `{ items, pagination, meta }`, where `meta` carries the counters that\nscreen shows above its table.\n\nSeeded dashboard accounts (password `najm2026`):\n\n| who | identifier | sees |\n|---|---|---|\n| owner | owner@najm.sa | everything |\n| project manager | 1015000150 | his sites |\n| HR | 1122311000 | people, leaves, documents — not the payroll |\n| finance | 1065502194 | payroll and costs — not the role cards |",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Run \"Login\" once; it stores {{token}} for every other request."
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "0 · Session",
+      "description": "Sign in. Login stores {{token}} for the whole collection.",
+      "item": [
+        {
+          "name": "Login (owner)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "The reply carries `workspace: \"dashboard\"` for any role that has `dashboard:view`, and `\"mobile\"` for a plain employee. That is how the login page decides where to send someone.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"owner@najm.sa\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.token !== undefined) pm.collectionVariables.set('token', j.data && j.data.token);",
+                  "if (j.data && j.data.user && j.data.user.id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.user && j.data.user.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (HR)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Use this to watch the permission gate work: HR gets `403` on `/payroll`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"1122311000\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.token !== undefined) pm.collectionVariables.set('token', j.data && j.data.token);",
+                  "if (j.data && j.data.user && j.data.user.id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.user && j.data.user.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (finance)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Finance gets `403` on `/roles` but sees the whole payroll.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"1065502194\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.token !== undefined) pm.collectionVariables.set('token', j.data && j.data.token);",
+                  "if (j.data && j.data.user && j.data.user.id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.user && j.data.user.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Who am I",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "me"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Change password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "change-password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"najm2026\",\n  \"newPassword\": \"newpass123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "0 · Pick ids",
+      "description": "Run these three once — they fill the {{...Id}} variables from seeded data.",
+      "item": [
+        {
+          "name": "Pick a user, a site, a shift",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Stores the first employee as `{{userId}}`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pick a site",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects"
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('projectId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pick a shift",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts"
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('shiftId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1 · Approvals — موافقاتي",
+      "description": "Everything waiting on your signature, and the whole request log.",
+      "item": [
+        {
+          "name": "Waiting on me",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests/inbox?type=leave&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests",
+                "inbox"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "leave",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Oldest first — what has waited longest comes up first. The chain is frozen when the request is created, so changing a chain never moves a request already in flight."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('requestId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Badge count",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests/inbox/count",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests",
+                "inbox",
+                "count"
+              ]
+            },
+            "description": "Just the number for the sidebar badge."
+          },
+          "response": []
+        },
+        {
+          "name": "What I signed",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests/history?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests",
+                "history"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Requests this person has already acted on."
+          },
+          "response": []
+        },
+        {
+          "name": "All requests",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests?type=leave&status=pending&project={{projectId}}&search=RQ&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "leave",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "pending",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "RQ",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "The admin view across all eleven types. `meta.byType` holds the per-type, per-status counts the tab strip shows.\n\n`type`: `manual` · `correction` · `leave` · `device` · `other` · `extra` · `safety` · `rental` · `stop` · `appoint` · `clearance`. Comma-separate to combine."
+          },
+          "response": []
+        },
+        {
+          "name": "One request",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests/{{requestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests",
+                "{{requestId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Approve",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests/{{requestId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests",
+                "{{requestId}}",
+                "approve"
+              ]
+            },
+            "description": "Signs the current step. When it is the **last** step, the type's handler runs and the thing actually happens — the leave is written, the stock moves, the device is bound, the attendance appears. Everything before that is only signatures.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"موافق\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reject",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/requests/{{requestId}}/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "requests",
+                "{{requestId}}",
+                "reject"
+              ]
+            },
+            "description": "A rejection ends the request wherever it stands. The note is required — a refusal with no reason is no use to the person who asked.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"الرصيد لا يسمح\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2 · Employees — موظفو الشركة",
+      "description": "The staff list, the personal file and the staff notes.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users?role=employee&status=active&project={{projectId}}&search=سعيد&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "role",
+                  "value": "employee",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "active",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "سعيد",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`meta.counters` carries the head-count chips above the table. `search` matches name, code or account number."
+          },
+          "response": []
+        },
+        {
+          "name": "Options (for pickers)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/options?project={{projectId}}&role=engineer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "options"
+              ],
+              "query": [
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "role",
+                  "value": "engineer",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "A light, unpaginated list capped at 500 — for dropdowns, not for tables."
+          },
+          "response": []
+        },
+        {
+          "name": "One employee",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}"
+              ]
+            },
+            "description": "The file plus the role card that is in force for him right now."
+          },
+          "response": []
+        },
+        {
+          "name": "Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users"
+              ]
+            },
+            "description": "The code (`EMP-xxxx`) is generated. The first password is sent by email when the mail util is switched on; in development it comes back in the reply with `mustChangePassword` set.\n\n`role`: `owner` · `pm` · `engineer` · `supervisor` · `hr` · `finance` · `employee`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"فهد العتيبي\",\n  \"nameEn\": \"Fahad Al-Otaibi\",\n  \"accountNumber\": \"1098765432\",\n  \"email\": \"f.otaibi@najm.sa\",\n  \"phone\": \"+966 55 123 4567\",\n  \"role\": \"employee\",\n  \"jobTitle\": \"فني\",\n  \"department\": \"الصيانة\",\n  \"nationality\": \"سعودي\",\n  \"nationalId\": \"1098765432\",\n  \"projects\": [\n    \"{{projectId}}\"\n  ],\n  \"shift\": \"{{shiftId}}\",\n  \"salary\": 5000,\n  \"payType\": \"bank\",\n  \"hireDate\": \"2026-12-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}"
+              ]
+            },
+            "description": "The role changes here too, and only here.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"jobTitle\": \"فني أول\",\n  \"salary\": 5600,\n  \"department\": \"الصيانة\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Stop / resume",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "status"
+              ]
+            },
+            "description": "`status`: `active` · `on_leave` · `suspended`.\n\nStopping writes its own line into the staff file and sets the agreed return date; `active` clears both. A stopped man cannot punch — the gate refuses him with `USER_NOT_ACTIVE`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"suspended\",\n  \"reason\": \"غياب بدون إذن\",\n  \"returnDate\": \"2027-01-15\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add a note to the file",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/notes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "notes"
+              ]
+            },
+            "description": "The staff file — a verbal warning, a promise made, why he was stopped. Newest first, stamped with who wrote it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"إنذار شفهي بسبب التأخر المتكرر\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.notes && j.data.notes[0] && j.data.notes[0]._id !== undefined) pm.collectionVariables.set('noteId', j.data && j.data.notes && j.data.notes[0] && j.data.notes[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove a note",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/notes/{{noteId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "notes",
+                "{{noteId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set his sites",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "projects"
+              ]
+            },
+            "description": "Replaces the whole list for one person.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projects\": [\n    \"{{projectId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Assign sites in bulk",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/assign-projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "assign-projects"
+              ]
+            },
+            "description": "`mode`: `add` keeps what they have, `replace` overwrites, `remove` takes those sites away.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"users\": [\n    \"{{userId}}\"\n  ],\n  \"projects\": [\n    \"{{projectId}}\"\n  ],\n  \"mode\": \"add\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Assign a shift in bulk",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/assign-shift",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "assign-shift"
+              ]
+            },
+            "description": "Changing a shift never touches attendance already recorded — each day froze its own shift when it was punched.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"users\": [\n    \"{{userId}}\"\n  ],\n  \"shift\": \"{{shiftId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reset his password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/reset-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "reset-password"
+              ]
+            },
+            "description": "Sets a new password and forces a change on next login."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload his photo",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/avatar",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "avatar"
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "image — jpg or png"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Approve / unbind his device",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/device",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "device"
+              ]
+            },
+            "description": "`action`: `approve` · `reject` · `unbind`. A phone belongs to one person; `unbind` frees it so he can bind another.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"approve\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}"
+              ]
+            },
+            "description": "Refused for anyone with attendance, requests or payroll behind him — suspend him instead, which is what the UI offers."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3 · Attendance — الحضور والبصمات",
+      "description": "The daily board, the month, and the two ways to fix a day.",
+      "item": [
+        {
+          "name": "Board (today)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/board?dayKey=2026-12-03&project={{projectId}}&status=late&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "board"
+              ],
+              "query": [
+                {
+                  "key": "dayKey",
+                  "value": "2026-12-03",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "late",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "The live board: a row for **every** person expected today, whether he punched or not. That is why it shows people the raw list does not — absence is an expectation unmet, not a record.\n\n`status`: `present` · `late` · `absent` · `leave` · `off` · `waiting`."
+          },
+          "response": []
+        },
+        {
+          "name": "Records",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance?dayKey=2026-12-03&project={{projectId}}&userId={{userId}}&from=2026-12-01&to=2026-12-31&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance"
+              ],
+              "query": [
+                {
+                  "key": "dayKey",
+                  "value": "2026-12-03",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-12-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "The actual attendance documents — one per person per work day."
+          },
+          "response": []
+        },
+        {
+          "name": "Summary",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/summary?month=2026-12&project={{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "summary"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-12"
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The counters across the top: expected, present, on time, late, early out, absent, on leave, off, still waiting."
+          },
+          "response": []
+        },
+        {
+          "name": "One person's month",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/user/{{userId}}?month=2026-12",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "user",
+                "{{userId}}"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-12"
+                }
+              ]
+            },
+            "description": "His row-by-row month with the totals the payroll will use."
+          },
+          "response": []
+        },
+        {
+          "name": "One record",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/{{requestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "{{requestId}}"
+              ]
+            },
+            "description": "Including the full correction trail — every fix keeps what it replaced."
+          },
+          "response": []
+        },
+        {
+          "name": "Manual entry (direct)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/manual",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "manual"
+              ]
+            },
+            "description": "Writes the attendance **now**, with no chain — this is the admin's override, gated on `manual_attendance:create`. The same thing raised from the phone goes through approvals instead.\n\n`movement`: `in` · `out` · `both`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"users\": [\n    \"{{userId}}\"\n  ],\n  \"dayKey\": \"2026-12-01\",\n  \"projectId\": \"{{projectId}}\",\n  \"movement\": \"both\",\n  \"reason\": \"no_internet\",\n  \"checkIn\": \"07:05\",\n  \"checkOut\": \"16:10\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Correct a day",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/correct",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "correct"
+              ]
+            },
+            "description": "Rewrites a time and keeps the old one in `corrections[]`. Refused with `DAY_LOCKED` once an approved payroll has paid that day — history that has been paid for does not move.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"dayKey\": \"2026-12-01\",\n  \"checkIn\": \"07:00\",\n  \"reason\": \"خطأ في التوقيت\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Prepare a range",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/prepare",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "prepare"
+              ]
+            },
+            "description": "Creates the expected rows for a site over a range, so a board exists before anyone punches.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-01\",\n  \"to\": \"2026-12-07\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Close the day",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/close-day",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "close-day"
+              ]
+            },
+            "description": "Marks everyone still unpunched as absent and settles the day. Run it once the last shift has ended.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dayKey\": \"2026-12-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4 · Shifts — الفترات والورديات",
+      "description": "The seven-day week behind every attendance row.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts"
+              ]
+            },
+            "description": "`meta.weekDays` gives the day order — index 0 is **Saturday**."
+          },
+          "response": []
+        },
+        {
+          "name": "One shift",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts/{{shiftId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts",
+                "{{shiftId}}"
+              ]
+            },
+            "description": "With how many people are on it and any problems found in its week."
+          },
+          "response": []
+        },
+        {
+          "name": "Who is on it",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts/{{shiftId}}/employees?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts",
+                "{{shiftId}}",
+                "employees"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts"
+              ]
+            },
+            "description": "`days` is seven slots starting Saturday. `{}` is a rest day. An `end` at or before `start` means the shift crosses midnight, and that night is attributed to the day it began.\n\n`type`: `day` · `night`. `kind`: `fixed` · `weekly`. `graceMinutes` is forgiven before lateness counts; `punchWindowHours` is how far either side of the shift the button works.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"مسائي\",\n  \"nameEn\": \"Evening\",\n  \"type\": \"day\",\n  \"kind\": \"fixed\",\n  \"graceMinutes\": 15,\n  \"punchWindowHours\": 2,\n  \"days\": [\n    {\n      \"start\": \"14:00\",\n      \"end\": \"22:00\"\n    },\n    {\n      \"start\": \"14:00\",\n      \"end\": \"22:00\"\n    },\n    {\n      \"start\": \"14:00\",\n      \"end\": \"22:00\"\n    },\n    {\n      \"start\": \"14:00\",\n      \"end\": \"22:00\"\n    },\n    {\n      \"start\": \"14:00\",\n      \"end\": \"22:00\"\n    },\n    {},\n    {}\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts/{{shiftId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts",
+                "{{shiftId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"graceMinutes\": 20\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/shifts/{{shiftId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shifts",
+                "{{shiftId}}"
+              ]
+            },
+            "description": "Refused while anyone is still on it."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5 · Sites — المواقع",
+      "description": "A site is a project, and its range is what makes a punch valid.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects?active=true&search=برج&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects"
+              ],
+              "query": [
+                {
+                  "key": "active",
+                  "value": "true",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "برج",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "One site",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{projectId}}"
+              ]
+            },
+            "description": "With its head-count and how many are present today."
+          },
+          "response": []
+        },
+        {
+          "name": "Who works here",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{projectId}}/employees?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{projectId}}",
+                "employees"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects"
+              ]
+            },
+            "description": "`radius` is the attendance range in metres, 20 to 5000.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"مجمع النرجس\",\n  \"fullName\": \"مشروع مجمع النرجس السكني\",\n  \"area\": \"حي النرجس، الرياض\",\n  \"location\": {\n    \"lat\": 24.845,\n    \"lng\": 46.64\n  },\n  \"radius\": 150,\n  \"startDate\": \"2027-01-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{projectId}}"
+              ]
+            },
+            "description": "`locked: true` closes the site to everyone except the ids in `allowedUsers` — that is the `PROJECT_LOCKED_FOR_USER` refusal on the phone.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"برج الريان\",\n  \"locked\": false,\n  \"allowedUsers\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Move the range",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{projectId}}/geofence",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{projectId}}",
+                "geofence"
+              ]
+            },
+            "description": "Pin and radius together. Audited, because moving a range changes who can punch tomorrow.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lat\": 24.8045,\n  \"lng\": 46.617,\n  \"radius\": 200\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Test a point",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{projectId}}/check-location",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{projectId}}",
+                "check-location"
+              ]
+            },
+            "description": "Straight haversine against the range — the map screen's \"is this inside?\" button. Returns the distance in metres either way.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lat\": 24.8045,\n  \"lng\": 46.617\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{projectId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6 · Leaves — الإجازات",
+      "description": "Balances, and the leaves that approvals have written.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves?status=active&type=annual&userId={{userId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "active",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "annual",
+                  "disabled": true
+                },
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`status`: `upcoming` · `active` · `finished` · `cancelled`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('leaveId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One leave",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves/{{leaveId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "{{leaveId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Balance",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves/balance/{{userId}}?year=2026",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "balance",
+                "{{userId}}"
+              ],
+              "query": [
+                {
+                  "key": "year",
+                  "value": "2026",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Entitlement, taken and remaining per type."
+          },
+          "response": []
+        },
+        {
+          "name": "Create directly",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves"
+              ]
+            },
+            "description": "HR writing a leave straight in, without a chain. `type`: `annual` · `sick` · `emergency` · `unpaid`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"type\": \"annual\",\n  \"fromKey\": \"2027-03-01\",\n  \"toKey\": \"2027-03-10\",\n  \"reason\": \"إجازة سنوية\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves/{{leaveId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "{{leaveId}}",
+                "cancel"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"تم تأجيل الإجازة\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Refresh statuses",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves/refresh-statuses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "refresh-statuses"
+              ]
+            },
+            "description": "Rolls `upcoming` into `active` and `active` into `finished` by today's date, and puts the people whose leave started on `on_leave`. Safe to run as often as you like."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "7 · Documents — انتهاء الوثائق",
+      "description": "Iqamas, passports, licences — and the warning before they lapse.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents?type=iqama&userId={{userId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "iqama",
+                  "disabled": true
+                },
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`type`: `iqama` · `passport` · `national_id` · `licence` · `health` · `contract` · `other`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('documentId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Expiring",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents/expiring?days=30",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents",
+                "expiring"
+              ],
+              "query": [
+                {
+                  "key": "days",
+                  "value": "30"
+                }
+              ]
+            },
+            "description": "Split into `expired` and `expiringSoon` with counts — that is the 7 / 30 / 90 day switch on the screen."
+          },
+          "response": []
+        },
+        {
+          "name": "Warn their owners",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents/expiring/notify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents",
+                "expiring",
+                "notify"
+              ]
+            },
+            "description": "Sends a notification to everyone with a document inside the window. The Firebase util is wired but off, so the notifications are stored, not pushed.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"days\": 30\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"type\": \"iqama\",\n  \"number\": \"2411223344\",\n  \"expiryKey\": \"2027-06-30\",\n  \"issueKey\": \"2025-06-30\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Renew",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents/{{documentId}}/renew",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents",
+                "{{documentId}}",
+                "renew"
+              ]
+            },
+            "description": "Keeps the old document and points it at the new one through `replacedBy`, so the history of a man's iqama stays readable.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expiryKey\": \"2028-06-30\",\n  \"number\": \"2411223344\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents/{{documentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents",
+                "{{documentId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"number\": \"2411223399\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/documents/{{documentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents",
+                "{{documentId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "8 · Custody — العهد",
+      "description": "What each man is holding, and what it is worth.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody?status=with&userId={{userId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "with",
+                  "disabled": true
+                },
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`status`: `with` · `returned`. `meta` carries how many items are out and their total value."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('custodyId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One person's custody",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody/by-user/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody",
+                "by-user",
+                "{{userId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "One item",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody/{{custodyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody",
+                "{{custodyId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Give out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"item\": \"لابتوب Dell\",\n  \"serial\": \"DL-99321\",\n  \"value\": 3500,\n  \"givenKey\": \"2026-12-01\",\n  \"notes\": \"مع الشاحن\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Transfer",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody/{{custodyId}}/transfer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody",
+                "{{custodyId}}",
+                "transfer"
+              ]
+            },
+            "description": "Closes it on the first man and opens it on the second in one step, so nothing is ever held by nobody.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"toId\": \"{{userId}}\",\n  \"note\": \"نقل العهدة للمهندس الجديد\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Take back",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody/{{custodyId}}/return",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody",
+                "{{custodyId}}",
+                "return"
+              ]
+            },
+            "description": "This is what clears a man for his final settlement.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"أعيد بحالة جيدة\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/custody/{{custodyId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "custody",
+                "{{custodyId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "9 · Clearance — إخلاء الطرف",
+      "description": "Nobody leaves holding something.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/clearance?status=open&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clearance"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "open",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('clearanceId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check before starting",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/clearance/check/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clearance",
+                "check",
+                "{{userId}}"
+              ]
+            },
+            "description": "What stands in his way right now: custody still out and its value, documents to hand back, leave not taken. `clear: true` means nothing does."
+          },
+          "response": []
+        },
+        {
+          "name": "One clearance",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/clearance/{{clearanceId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clearance",
+                "{{clearanceId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Start one",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/clearance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "clearance"
+              ]
+            },
+            "description": "Raises the request and runs it through the clearance chain. The last signature suspends him and closes the custody that is still open.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"reason\": \"استقالة\",\n  \"lastDayKey\": \"2027-01-31\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "10 · Rental workers — العمالة الإيجارية",
+      "description": "Hired labour: the men, their days, and what they are owed.",
+      "item": [
+        {
+          "name": "Workers",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers?status=active&project={{projectId}}&search=كومار&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "active",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "كومار",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`status`: `pending` · `active` · `stopped`. `meta.byStatus` feeds the chips."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('workerId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One worker",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{workerId}}"
+              ]
+            },
+            "description": "With his days worked, his sheets and what his statement comes to."
+          },
+          "response": []
+        },
+        {
+          "name": "Appoint",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers"
+              ]
+            },
+            "description": "Raised as an `appoint` request — he starts `pending` and only becomes `active` on the last signature.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"راج كومار\",\n  \"job\": \"عامل بناء\",\n  \"nationality\": \"هندي\",\n  \"iqama\": \"2511020251\",\n  \"dailyRate\": 120,\n  \"projectId\": \"{{projectId}}\",\n  \"supplier\": \"مؤسسة العمالة\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{workerId}}"
+              ]
+            },
+            "description": "A rate change applies from now on. Sheets already drafted keep the rate frozen onto them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dailyRate\": 135,\n  \"job\": \"نجار\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Stop him",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}/stop",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{workerId}}",
+                "stop"
+              ]
+            },
+            "description": "Raises a `stop` request. He keeps working — and keeps being counted — until the last signature.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"انتهاء الأعمال\",\n  \"lastDayKey\": \"2027-01-31\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "His statement",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}/ledger",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{workerId}}",
+                "ledger"
+              ]
+            },
+            "description": "Every line for and against him, with the balance. An approved rental payroll posts its payment here."
+          },
+          "response": []
+        },
+        {
+          "name": "Add a statement line",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}/ledger",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{workerId}}",
+                "ledger"
+              ]
+            },
+            "description": "`kind`: `credit` owed to him · `debit` taken off him.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"debit\",\n  \"description\": \"سلفة\",\n  \"amount\": 300,\n  \"dayKey\": \"2026-12-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{workerId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "11 · Rental attendance — مسيرات العمالة",
+      "description": "The day sheets that become the rental payroll.",
+      "item": [
+        {
+          "name": "Sheets",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-attendance?status=draft&project={{projectId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-attendance"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "draft",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`status`: `draft` · `pending` · `approved` · `rejected`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('sheetId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One sheet",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-attendance/{{sheetId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-attendance",
+                "{{sheetId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-attendance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-attendance"
+              ]
+            },
+            "description": "Opens a draft for a site over a range, with a row per worker per day. The daily rate is **frozen** onto each row as it is created, so a later rate change cannot rewrite a sheet that is already out.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"fromKey\": \"2026-12-01\",\n  \"toKey\": \"2026-12-07\",\n  \"workers\": [\n    \"{{workerId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Fill it in",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-attendance/{{sheetId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-attendance",
+                "{{sheetId}}"
+              ]
+            },
+            "description": "Only while it is a draft. Once it is submitted it is locked.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rows\": [\n    {\n      \"workerId\": \"{{workerId}}\",\n      \"dayKey\": \"2026-12-01\",\n      \"present\": true,\n      \"overtime\": 2\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Submit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-attendance/{{sheetId}}/submit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-attendance",
+                "{{sheetId}}",
+                "submit"
+              ]
+            },
+            "description": "Sends it into the chain. The last signature approves it and makes it payable."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/rental-attendance/{{sheetId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-attendance",
+                "{{sheetId}}"
+              ]
+            },
+            "description": "Drafts only."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "12 · Extras — الإضافيات",
+      "description": "Friday work, overtime and occasion pay.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras?status=draft&type=friday&project={{projectId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "draft",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "friday",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`type`: `friday` · `occasion` · `hours`. `meta.unpaid` is what is approved and still owed."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('extraId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One sheet",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras/{{extraId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras",
+                "{{extraId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras"
+              ]
+            },
+            "description": "A draft. Rows may name staff (`userId`) or hired labour (`workerId`).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"friday\",\n  \"dayKey\": \"2026-12-04\",\n  \"projectId\": \"{{projectId}}\",\n  \"rows\": [\n    {\n      \"userId\": \"{{userId}}\",\n      \"hours\": 8,\n      \"amount\": 300,\n      \"note\": \"عمل يوم جمعة\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras/{{extraId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras",
+                "{{extraId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rows\": [\n    {\n      \"userId\": \"{{userId}}\",\n      \"hours\": 6,\n      \"amount\": 240\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Submit",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras/{{extraId}}/submit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras",
+                "{{extraId}}",
+                "submit"
+              ]
+            },
+            "description": "Into the chain. Approved extras are picked up by the next payroll run and added to net pay."
+          },
+          "response": []
+        },
+        {
+          "name": "Settle one row",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras/{{extraId}}/rows/{{rowId}}/pay",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras",
+                "{{extraId}}",
+                "rows",
+                "{{rowId}}",
+                "pay"
+              ]
+            },
+            "description": "`pay`: `none` not yet · `paid` paid in cash · `settled` taken through the payroll · `account` posted to his statement.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pay\": \"paid\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/extras/{{extraId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "extras",
+                "{{extraId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "13 · Safety and stock — السيفتي والمخزون",
+      "description": "What is on the shelf, what came in, what went out.",
+      "item": [
+        {
+          "name": "Items",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/items?low=true&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "items"
+              ],
+              "query": [
+                {
+                  "key": "low",
+                  "value": "true",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`meta` carries how many lines there are, how many are below their minimum, and the total units in stock."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('itemId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create an item",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/items",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "items"
+              ]
+            },
+            "description": "`reissueDays` is the warning window — handing the same man the same item again inside it is flagged, not refused. A man can genuinely lose a helmet.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"خوذة\",\n  \"nameEn\": \"Helmet\",\n  \"unit\": \"قطعة\",\n  \"quantity\": 100,\n  \"minQuantity\": 20,\n  \"reissueDays\": 180\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Edit an item",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/items/{{itemId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "items",
+                "{{itemId}}"
+              ]
+            },
+            "description": "Deliberately **cannot** change `quantity`. Stock moves only through a received shipment, an issued order, or a counted adjustment — so the number on the shelf always has a reason behind it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"minQuantity\": 25,\n  \"reissueDays\": 200\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Count the shelf",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/items/{{itemId}}/adjust",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "items",
+                "{{itemId}}",
+                "adjust"
+              ]
+            },
+            "description": "The storekeeper saying the shelf disagrees with the book. Takes the counted figure, returns the difference it made, and writes both into the audit trail.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quantity\": 94,\n  \"reason\": \"جرد شهري — نقص 6\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Shipments",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/shipments?status=pending&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "shipments"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "pending",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('shipmentId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Record a shipment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/shipments",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "shipments"
+              ]
+            },
+            "description": "Recording it does **not** move stock — receiving it does.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supplier\": \"مؤسسة الأمان للسلامة\",\n  \"dayKey\": \"2026-12-01\",\n  \"invoice\": \"INV-2291\",\n  \"lines\": [\n    {\n      \"itemId\": \"{{itemId}}\",\n      \"quantity\": 50,\n      \"price\": 35\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Receive it",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/shipments/{{shipmentId}}/receive",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "shipments",
+                "{{shipmentId}}",
+                "receive"
+              ]
+            },
+            "description": "This is what adds to the shelf, in one guarded step per line so two storekeepers receiving at once cannot double-count."
+          },
+          "response": []
+        },
+        {
+          "name": "Order gear for the men",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "orders"
+              ]
+            },
+            "description": "An engineer's order, raised as a `safety` request. **Nothing leaves the shelf until the last signature** — then the stock moves, an issue is recorded against each man, and he is notified. A line with nothing left on the shelf is reported back, not silently dropped.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"rows\": [\n    {\n      \"userId\": \"{{userId}}\",\n      \"name\": \"سعيد الغامدي\",\n      \"itemId\": \"{{itemId}}\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "What went out",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/issues?userId={{userId}}&itemId={{itemId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "issues"
+              ],
+              "query": [
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "itemId",
+                  "value": "{{itemId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "The issue log — who got what, when, on whose order."
+          },
+          "response": []
+        },
+        {
+          "name": "Would this be a re-issue?",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/safety/check?itemId={{itemId}}&userId={{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "check"
+              ],
+              "query": [
+                {
+                  "key": "itemId",
+                  "value": "{{itemId}}"
+                },
+                {
+                  "key": "userId",
+                  "value": "{{userId}}"
+                }
+              ]
+            },
+            "description": "Checks one man against one item before ordering: when he last had one, and whether that is inside the item's re-issue window."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "14 · Equipment — المعدات",
+      "description": "Machines and vehicles, and which site has them.",
+      "item": [
+        {
+          "name": "List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment?status=free&type=machine&project={{projectId}}&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "free",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "machine",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`status`: `free` · `busy` · `maintenance`. `type`: `machine` · `vehicle`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('equipmentId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One machine",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment/{{equipmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment",
+                "{{equipmentId}}"
+              ]
+            },
+            "description": "With where it has been."
+          },
+          "response": []
+        },
+        {
+          "name": "Add",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"حفارة كاتربيلر\",\n  \"type\": \"machine\",\n  \"code\": \"EQ-010\",\n  \"dailyRate\": 800,\n  \"plate\": \"\",\n  \"owner\": \"الشركة\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment/{{equipmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment",
+                "{{equipmentId}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"maintenance\",\n  \"note\": \"صيانة دورية\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Send to a site",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment/{{equipmentId}}/assign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment",
+                "{{equipmentId}}",
+                "assign"
+              ]
+            },
+            "description": "Marks it busy and starts counting its days against that site.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"fromKey\": \"2026-12-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Bring it back",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment/{{equipmentId}}/release",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment",
+                "{{equipmentId}}",
+                "release"
+              ]
+            },
+            "description": "Closes the period and frees the machine.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"toKey\": \"2026-12-20\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/equipment/{{equipmentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment",
+                "{{equipmentId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "15 · Messages — الرسائل",
+      "description": "Circulars, warnings and letters, and who actually read them.",
+      "item": [
+        {
+          "name": "Sent",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages?type=warning&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "warning",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`type`: `circular` · `warning` · `task` · `letter` · `alert`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('messageId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One message",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages/{{messageId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages",
+                "{{messageId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Who read it",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages/{{messageId}}/receipts?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages",
+                "{{messageId}}",
+                "receipts"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "A row per recipient with `readAt` and `repliedAt` — tracked separately, because a warning that was opened is not a warning that was answered."
+          },
+          "response": []
+        },
+        {
+          "name": "Send",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages"
+              ]
+            },
+            "description": "`target`: `all` everyone · `users` with `users: []` · `project` with `projectId` · `role` with `role`.\n\nThe audience is **frozen into receipts at send**, so a man hired tomorrow never finds yesterday's circular in his inbox.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"circular\",\n  \"subject\": \"تعميم بخصوص مواعيد الدوام\",\n  \"body\": \"يبدأ الدوام الساعة السابعة صباحاً اعتباراً من الأحد القادم.\",\n  \"target\": \"project\",\n  \"projectId\": \"{{projectId}}\",\n  \"needsReply\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages/{{messageId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages",
+                "{{messageId}}"
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "16 · Payroll — رواتب الشركة",
+      "description": "The month: deductions, decisions, and the approval that locks it.",
+      "item": [
+        {
+          "name": "Runs",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll?status=draft&kind=staff&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "draft",
+                  "disabled": true
+                },
+                {
+                  "key": "kind",
+                  "value": "staff",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "`kind`: `staff` · `rental`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('payrollId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One run",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll/{{payrollId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll",
+                "{{payrollId}}"
+              ]
+            },
+            "description": "Every row with its days, lateness, absence, deductions and net pay."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.run && j.data.run.rows && j.data.run.rows[0] && j.data.run.rows[0]._id !== undefined) pm.collectionVariables.set('rowId', j.data && j.data.run && j.data.run.rows && j.data.run.rows[0] && j.data.run.rows[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One payslip",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll/{{payrollId}}/payslip/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll",
+                "{{payrollId}}",
+                "payslip",
+                "{{userId}}"
+              ]
+            },
+            "description": "One man's slip, with the workings broken out line by line."
+          },
+          "response": []
+        },
+        {
+          "name": "Run the month",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll"
+              ]
+            },
+            "description": "Reads the attendance and works out the pay:\n\n```\ndaily          = salary / 30\nlate (minute)  = max(0, lateMinutes - monthlyGrace) × daily / workdayMinutes\nlate (quarter) = lateMinutes > threshold ? daily / 4 : 0\nabsence        = absentDays × daily × (double ? 2 : 1)\nnet            = salary - deductions + approved extras\n```\n\nThe deduction rules in force are **frozen onto the run**, so changing the settings afterwards never rewrites a month already calculated.\n\n`decisionMode: \"manual\"` leaves each deduction for a human to decide and blocks approval with `DECISIONS_PENDING` until every one is settled.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"month\": \"2026-11\",\n  \"kind\": \"staff\",\n  \"projectId\": null,\n  \"decisionMode\": \"auto\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Decide one row",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll/{{payrollId}}/rows/{{rowId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll",
+                "{{payrollId}}",
+                "rows",
+                "{{rowId}}"
+              ]
+            },
+            "description": "`decision`: `deduct` apply it · `none` forgive it · `pending` still deciding.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"deduct\",\n  \"note\": \"بدون عذر\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Approve the run",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll/{{payrollId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll",
+                "{{payrollId}}",
+                "approve"
+              ]
+            },
+            "description": "The point of no return. It locks every day the run paid for (capped at today, so the future stays correctable), settles the approved extras it included, and for a rental run posts each payment to the worker's statement.\n\nAfter this, `POST /attendance/correct` on those days is refused with `DAY_LOCKED`."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete a draft",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll/{{payrollId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll",
+                "{{payrollId}}"
+              ]
+            },
+            "description": "Drafts only — an approved run stays."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "17 · Role cards — بطاقات الصلاحيات",
+      "description": "The role is a string on the user; the card is what it may do.",
+      "item": [
+        {
+          "name": "All cards",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/roles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles"
+              ]
+            },
+            "description": "With the 21 modules and 6 actions the editor draws its grid from.\n\nModules: `dashboard` `employees` `attendance` `manual_attendance` `shifts` `projects` `leaves` `requests` `documents` `custody` `clearance` `rental_workers` `rental_attendance` `extras` `safety` `equipment` `payroll` `messages` `roles` `approval_chains` `settings`.\n\nActions: `view` `create` `update` `delete` `approve` `export`."
+          },
+          "response": []
+        },
+        {
+          "name": "One card",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/roles/hr",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "hr"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Rename / recolour",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/roles/hr",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "hr"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"الموارد البشرية\",\n  \"color\": \"#14a05a\",\n  \"description\": \"ملفات الموظفين والإجازات\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set its permissions",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/roles/engineer/permissions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "engineer",
+                "permissions"
+              ]
+            },
+            "description": "Replaces the whole list. It takes effect on the **next request** — the card is read live on every call, with nothing cached, so you never have to sign anyone out.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"permissions\": [\n    \"dashboard:view\",\n    \"attendance:view\",\n    \"requests:view\",\n    \"requests:create\",\n    \"employees:view\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "18 · Approval chains — سلاسل الاعتماد",
+      "description": "Who signs what, in what order.",
+      "item": [
+        {
+          "name": "All chains",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/approval-chains",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "approval-chains"
+              ]
+            },
+            "description": "All eleven types with the roles available to build steps from."
+          },
+          "response": []
+        },
+        {
+          "name": "One chain",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/approval-chains/leave",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "approval-chains",
+                "leave"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set its steps",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/approval-chains/leave",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "approval-chains",
+                "leave"
+              ]
+            },
+            "description": "Steps are **frozen onto a request when it is created**, so changing a chain never disturbs anything already in flight — it applies to what is raised next.\n\nTypes: `manual` `correction` `leave` `device` `other` `extra` `safety` `rental` `stop` `appoint` `clearance`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"الإجازات\",\n  \"steps\": [\n    {\n      \"role\": \"supervisor\",\n      \"label\": \"المراقب\"\n    },\n    {\n      \"role\": \"hr\",\n      \"label\": \"الموارد البشرية\"\n    },\n    {\n      \"role\": \"owner\",\n      \"label\": \"المالك\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "19 · Settings — الإعدادات",
+      "description": "Company, attendance rules, alerts and payroll rules.",
+      "item": [
+        {
+          "name": "Read",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "settings"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "settings"
+              ]
+            },
+            "description": "Only `company`, `attendance`, `alerts` and `payroll` are writable, and each is merged rather than replaced.\n\nChanging the payroll rules does not touch a run already calculated — each run froze the rules it used.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"attendance\": {\n    \"lateGraceMinutes\": 15,\n    \"monthlyGraceMinutes\": 60,\n    \"requirePhoto\": false,\n    \"requireDeviceBinding\": true\n  },\n  \"payroll\": {\n    \"absenceMode\": \"single\",\n    \"lateMode\": \"minute\",\n    \"cutoffDay\": 25\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Every enum the UI needs",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/settings/enums",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "settings",
+                "enums"
+              ]
+            },
+            "description": "One call that gives the dashboard every dropdown in the system: roles, permission modules and actions, statuses, leave and document types, week days, punch block codes **and the Arabic message for each**, the fixed page size — all of it."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "20 · Audit — سجل العمليات",
+      "description": "The trail. Written by everything, changed by nothing.",
+      "item": [
+        {
+          "name": "The trail",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/audit?entity=User&action=user.update&search=EMP-1042&from=2026-12-01&to=2026-12-31&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "audit"
+              ],
+              "query": [
+                {
+                  "key": "entity",
+                  "value": "User",
+                  "disabled": true
+                },
+                {
+                  "key": "action",
+                  "value": "user.update",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "EMP-1042",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-12-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Newest first. The list leaves the before/after out because they are large — ask for the one entry to see them.\n\n`search` matches the summary, the entity code or the actor's name, which is how you look for \"what happened to EMP-1042\" without knowing the action names."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('auditId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One entry",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/audit/{{auditId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "audit",
+                "{{auditId}}"
+              ]
+            },
+            "description": "With `before` and `after` — exactly what changed."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:7000/api/v1",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "projectId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "shiftId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "requestId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "leaveId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "documentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "custodyId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "clearanceId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "workerId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "sheetId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "extraId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "itemId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "shipmentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "equipmentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "messageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "payrollId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "rowId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "auditId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "noteId",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

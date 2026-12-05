@@ -1,0 +1,239 @@
+const Attendance = require('../models/Attendance');
+const Leave = require('../models/Leave');
+const {
+  ATTENDANCE_STATUS,
+  ATTENDANCE_SOURCE,
+  PUNCH_BLOCK,
+  USER_STATUS,
+  DEVICE_STATUS,
+  NON_LATE_REASONS,
+  MOVEMENT,
+} = require('../config/constants');
+const strings = require('../config/strings');
+const time = require('./time');
+const { checkRange, nearestProject } = require('./geo');
+
+/* ------------------------------------------------------------------
+ * Everything that decides whether a punch is allowed, and what a day's
+ * attendance record looks like afterwards. Controllers only orchestrate.
+ * ------------------------------------------------------------------ */
+
+const gate = (key, passed, label, detail = null) => ({ key, passed, label, ...(detail || {}) });
+
+/** The approved leave covering a work day, or null. */
+async function leaveOnDay(userId, key) {
+  return Leave.findOne({
+    user: userId,
+    status: 'active',
+    fromKey: { $lte: key },
+    toKey: { $gte: key },
+  }).lean();
+}
+
+/**
+ * Runs every gate the mobile punch screen shows, in order.
+ *
+ * @param {object}  ctx
+ * @param {object}  ctx.user      full user doc (shift + projects populated)
+ * @param {object}  ctx.settings  Setting document
+ * @param {Date}    ctx.at        instant of the punch
+ * @param {object?} ctx.point     { lat, lng, accuracy }
+ * @param {string}  ctx.movement  'in' | 'out'
+ * @param {string?} ctx.deviceId
+ *
+ * @returns {{ allowed, blockedBy, checks[], dayKey, day, project, distance, record }}
+ */
+async function evaluatePunch({
+  user, settings, at = new Date(), point, movement = MOVEMENT.IN, deviceId, lang = 'ar',
+}) {
+  const checks = [];
+  const shift = user.shift;
+  /** A gate label in the caller's language. */
+  const L = (key) => strings.t(lang, 'checkLabel', key, key);
+
+  /* 1. the account itself */
+  const active = user.status === USER_STATUS.ACTIVE;
+  checks.push(gate('active', active, L('active'), { code: active ? null : PUNCH_BLOCK.INACTIVE }));
+
+  /* 2. a shift must be assigned before anything can be judged */
+  const hasShift = Boolean(shift && Array.isArray(shift.days));
+  checks.push(gate('shift', hasShift, L('shift'), { code: hasShift ? null : PUNCH_BLOCK.NO_SHIFT }));
+
+  const workKey = hasShift ? time.resolveWorkDay(shift, at) : time.dayKey(at);
+  const day = hasShift ? time.shiftForDay(shift, workKey) : null;
+
+  /* 3. not on an approved leave */
+  const leave = await leaveOnDay(user._id, workKey);
+  checks.push(
+    gate('leave', !leave, L('leave'), {
+      code: leave ? PUNCH_BLOCK.ON_LEAVE : null,
+      leave: leave ? { id: leave._id, code: leave.code, type: leave.type, to: leave.toKey } : null,
+    })
+  );
+
+  /* 4. today is a working day on that shift */
+  checks.push(
+    gate('workingDay', Boolean(day), day ? `${L('workingDay')} ${day.start} – ${day.end}` : L('restDay'), {
+      code: day ? null : PUNCH_BLOCK.OFF_DAY,
+      shiftStart: day?.start || null,
+      shiftEnd: day?.end || null,
+    })
+  );
+
+  /* 5. inside the punch window */
+  const inWindow = day ? at >= day.windowOpensAt && at <= day.windowClosesAt : false;
+  checks.push(
+    gate('window', inWindow, L('window'), {
+      code: inWindow ? null : PUNCH_BLOCK.OUT_OF_WINDOW,
+      opensAt: day?.windowOpensAt || null,
+      closesAt: day?.windowClosesAt || null,
+    })
+  );
+
+  /* 6. inside the range of one of the employee's own sites */
+  const assigned = (user.projects || []).filter((p) => p?.location);
+  const nearest = point ? nearestProject(point, assigned) : null;
+  const allowedHere = nearest ? projectAllows(nearest.project, user._id) : true;
+  const inRange = Boolean(nearest?.inside && allowedHere);
+
+  checks.push(
+    gate('range', inRange, L('range'), {
+      code: !point
+        ? PUNCH_BLOCK.NO_LOCATION
+        : !assigned.length
+        ? PUNCH_BLOCK.NO_PROJECT
+        : !allowedHere
+        ? PUNCH_BLOCK.PROJECT_LOCKED
+        : inRange
+        ? null
+        : PUNCH_BLOCK.OUT_OF_RANGE,
+      project: nearest ? { id: nearest.project._id, name: nearest.project.name } : null,
+      distance: nearest?.distance ?? null,
+      radius: nearest?.radius ?? null,
+    })
+  );
+
+  /* 7. not a duplicate / the right half of the day */
+  const record = await Attendance.findOne({ user: user._id, dayKey: workKey });
+  let sequenceOk = true;
+  let sequenceCode = null;
+
+  if (movement === MOVEMENT.IN) {
+    sequenceOk = !record?.checkIn?.at;
+    if (!sequenceOk) sequenceCode = PUNCH_BLOCK.DUPLICATE;
+  } else {
+    if (!record?.checkIn?.at) {
+      sequenceOk = false;
+      sequenceCode = PUNCH_BLOCK.NOT_CHECKED_IN;
+    } else if (record?.checkOut?.at) {
+      sequenceOk = false;
+      sequenceCode = PUNCH_BLOCK.ALREADY_CHECKED_OUT;
+    }
+  }
+  checks.push(
+    gate('sequence', sequenceOk, L(movement === MOVEMENT.IN ? 'sequenceIn' : 'sequenceOut'), {
+      code: sequenceCode,
+    })
+  );
+
+  /* 8. the phone this account is bound to */
+  let deviceOk = true;
+  if (settings?.attendance?.bindAccountToDevice && user.device?.deviceId && deviceId) {
+    deviceOk = user.device.deviceId === deviceId && user.device.status === DEVICE_STATUS.BOUND;
+  }
+  checks.push(gate('device', deviceOk, L('device'), { code: deviceOk ? null : 'DEVICE_NOT_BOUND' }));
+
+  const failed = checks.find((c) => !c.passed);
+
+  return {
+    allowed: !failed,
+    blockedBy: failed
+      ? {
+        check: failed.key,
+        code: failed.code,
+        // the check's label describes it PASSING — a refusal needs its own words
+        message: strings.t(lang, 'punchBlock', failed.code)
+          || (lang === 'en' ? 'You cannot punch right now' : 'لا يمكن تسجيل البصمة الآن'),
+      }
+      : null,
+    checks,
+    dayKey: workKey,
+    day,
+    shift,
+    project: nearest?.project || null,
+    distance: nearest?.distance ?? null,
+    record,
+    leave,
+  };
+}
+
+function projectAllows(project, userId) {
+  if (!project?.locked) return true;
+  return (project.allowedUsers || []).some((u) => String(u) === String(userId));
+}
+
+/**
+ * Recomputes status, late, early and worked minutes from the punches.
+ * Called after every write that touches a day: punch, manual entry, correction.
+ */
+function recalculate(record, day, { reason } = {}) {
+  const hasIn = Boolean(record.checkIn?.at);
+  const hasOut = Boolean(record.checkOut?.at);
+  const exempt = NON_LATE_REASONS.includes(reason || record.reason);
+
+  if (!day) {
+    record.status = ATTENDANCE_STATUS.OFF;
+    record.lateMinutes = 0;
+    record.earlyMinutes = 0;
+    record.workedMinutes = 0;
+    return record;
+  }
+
+  record.lateMinutes = hasIn && !exempt ? time.lateMinutes(day, record.checkIn.at) : 0;
+  record.earlyMinutes = hasOut ? time.earlyMinutes(day, record.checkOut.at) : 0;
+  record.workedMinutes = hasIn && hasOut ? time.workedMinutes(record.checkIn.at, record.checkOut.at) : 0;
+
+  if (record.status === ATTENDANCE_STATUS.LEAVE) return record;
+
+  if (!hasIn) {
+    // the window has closed with no punch -> absent, otherwise still open
+    record.status = new Date() > day.windowClosesAt ? ATTENDANCE_STATUS.ABSENT : ATTENDANCE_STATUS.WAITING;
+  } else if (record.lateMinutes > 0) {
+    record.status = ATTENDANCE_STATUS.LATE;
+  } else if (hasOut && record.earlyMinutes > 0) {
+    record.status = ATTENDANCE_STATUS.EARLY_OUT;
+  } else {
+    record.status = ATTENDANCE_STATUS.PRESENT;
+  }
+
+  return record;
+}
+
+/** Builds (or finds) the day record, with a frozen copy of the shift. */
+async function ensureRecord({ user, dayKey, day, shift, project }) {
+  let record = await Attendance.findOne({ user: user._id, dayKey });
+  if (record) return record;
+
+  record = new Attendance({
+    user: user._id,
+    project: project?._id || user.projects?.[0]?._id || null,
+    shift: shift?._id || null,
+    dayKey,
+    date: time.dayDate(dayKey),
+    shiftSnapshot: day
+      ? {
+          name: shift?.name,
+          start: day.start,
+          end: day.end,
+          graceMinutes: day.graceMinutes,
+          crossesMidnight: day.crossesMidnight,
+          durationMinutes: day.durationMinutes,
+        }
+      : { name: shift?.name },
+    status: day ? ATTENDANCE_STATUS.WAITING : ATTENDANCE_STATUS.OFF,
+    source: ATTENDANCE_SOURCE.APP,
+  });
+  return record;
+}
+
+module.exports = { evaluatePunch, recalculate, ensureRecord };

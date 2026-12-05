@@ -1,0 +1,2073 @@
+{
+  "info": {
+    "_postman_id": "najm-hr-mobile",
+    "name": "Najm HR — Mobile",
+    "description": "Everything the phone app calls: one login, then `/me/*` for the signed-in person.\n\n**Start here.** Run **Login** in *1 · Session*. A test script stores `{{token}}`, `{{userId}}` and `{{projectId}}`; the lists further down store `{{requestId}}`, `{{approvalId}}`, `{{teammateId}}`, `{{rentalWorkerId}}` and `{{equipmentId}}` as you go, so the folders run top to bottom.\n\n---\n\n### The three things worth reading first\n\n**Attachments.** Send `attachments: [...]` on any request — data-urls (`data:image/jpeg;base64,...`) or urls from `POST /uploads`. They are written as files; base64 is never kept in the database. They come back as `{key, url, name}` on the request **and on the detail the approver reads**. One bad entry fails the whole call rather than being dropped silently — a medical report or a site proof is not decoration.\n\n**Language.** Every endpoint honours `Accept-Language: en` (or `?lang=en`): the punch check labels, the reason a punch is refused, request titles and leave names. Anything not translated falls back to Arabic — a key never reaches the screen. `GET /settings/enums` publishes both languages at once for a client that would rather cache them.\n\n**How a request ended.** One field, `decisionNote`, with the whole story on `decision`:\n```json\n\"decision\": { \"status\": \"rejected\", \"note\": \"غير مبرر\",\n              \"at\": \"2026-12-05T11:20:00.000Z\",\n              \"by\": \"سعود القحطاني\", \"step\": \"مدير المشروع\" }\n```\n`null` while the request is still moving.\n\n---\n\n### Conventions\n\nEvery answer is `{success, message, data}`; a list is `{items, pagination, meta}`; a failure is `{success: false, message, code, errors?}` — **branch on `code`, never on the message**, which is translated.\n\nPaging is fixed at 20. Send `?page=` only.\n\nTimes are stored UTC and computed in Riyadh wall clock (+03:00). `dayKey` is `YYYY-MM-DD` local. Send full ISO datetimes — `2026-12-05T05:00:00.000Z` or `2026-12-05T08:00:00+03:00`; both are kept exactly as sent.\n\n### Permissions behind the supervisor tiles\n\n`attendance:create` · `extras:create` · `rental_workers:create` · `rental_attendance:create` · `safety:create`\n\nThe module is `extras`, not `overtime` — it covers Friday work and occasions too. The app's `overtime:create` is answered alongside it, so nothing needs changing on the phone.\n\nThe `/me/*` routes themselves carry no permission check: the token already says who it is, and for a signature the frozen chain plus `canAct` is the authority.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "1 · Session",
+      "description": "Sign in once; every other request reuses `{{token}}`.",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "No token needed. Answers the server time and the page size, so the app can tell a server that is down from a token that has expired.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "`identifier` is the account number (the iqama / national id on the login card) or the email. Answers the token, the man himself, his sites, his shift, his permissions and `workspace` — `mobile` or `dashboard`.\n\nDemo accounts, all with the password `najm2026`:\n\n| Account | Role |\n|---|---|\n| `1087745210` | employee — night guard, one site |\n| `2311904476` | employee — electrician, two sites |\n| `2298345521` | engineer |\n| `2387711094` | supervisor |\n| `1015000150` | project manager |\n| `1122311000` | HR |",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"2298345521\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.token; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('token', v); } catch (e) {}",
+                  "try { const v = j.data.user.id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('userId', v); } catch (e) {}",
+                  "try { const v = j.data.user.projects && j.data.user.projects[0] && (j.data.user.projects[0].id || j.data.user.projects[0]._id); if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('projectId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Who am I",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "me"
+              ]
+            },
+            "description": "The same session block as login, without signing in again. Call it on resume to pick up a permission or a site that changed while the app was closed."
+          },
+          "response": []
+        },
+        {
+          "name": "Change password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "change-password"
+              ]
+            },
+            "description": "Clears `mustChangePassword` on the account.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"najm2026\",\n  \"newPassword\": \"najm2027\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Forgot password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/forgot-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "forgot-password"
+              ]
+            },
+            "description": "Sends a code that lives 15 minutes.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"2298345521\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reset password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/reset-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "reset-password"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"2298345521\",\n  \"code\": \"123456\",\n  \"newPassword\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "The token is stateless, so this only writes the audit line. Drop the token on the phone as well."
+          },
+          "response": []
+        },
+        {
+          "name": "Enums and wording",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/settings/enums",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "settings",
+                "enums"
+              ],
+              "query": [
+                {
+                  "key": "lang",
+                  "value": "en",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Every enum the app draws from, plus the wording in both languages — `punchBlockMessages` / `punchBlockMessagesByLang`, `checkLabels`, `requestTitles`, `leaveTypeNames`, `stopReason`, `correctionType`, `manualReason`, `extraType`. Cache it on sign-in instead of hard-coding lists in the app."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2 · Home and profile",
+      "description": "The first screen, and his own file.",
+      "item": [
+        {
+          "name": "Home",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/home",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "home"
+              ]
+            },
+            "description": "Everything the first screen draws: today’s punch state, his shift, how many requests are waiting on him, unread messages and notifications."
+          },
+          "response": []
+        },
+        {
+          "name": "Profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "profile"
+              ]
+            },
+            "description": "Read-only — HR makes the edits. Carries the annual leave balance and his totals."
+          },
+          "response": []
+        },
+        {
+          "name": "My sites",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "projects"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "24.8045",
+                  "disabled": true
+                },
+                {
+                  "key": "lng",
+                  "value": "46.617",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The sites he may punch at, each with `location` and `radius`. Send `lat` / `lng` and each one also comes back with `distance` and `inside`, so the app can pick the nearest."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.projects[0].id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('projectId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "My schedule",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/schedule",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "schedule"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-12",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "His working days and rest days for the month, from his shift."
+          },
+          "response": []
+        },
+        {
+          "name": "My attendance",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/attendance?month=2026-12&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "attendance"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-12"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "status",
+                  "value": "late",
+                  "disabled": true
+                },
+                {
+                  "key": "source",
+                  "value": "app",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "«سجلّي» — 20 days a page, with the month’s counters in `meta`."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload avatar",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/me/avatar",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "avatar"
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "description": "Multipart, field name `file`. A base64 data-url in `selfie` or `photo` on a JSON body works too."
+          },
+          "response": []
+        },
+        {
+          "name": "My custody",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/custody",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "custody"
+              ]
+            },
+            "description": "The company property in his name, and what it is worth."
+          },
+          "response": []
+        },
+        {
+          "name": "My documents",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "documents"
+              ]
+            },
+            "description": "His papers and how long each has left before it expires."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3 · Punching",
+      "description": "The gate runs its checks in order and stops at the first that fails, so `blockedBy` is always the one thing to tell him.\n\n> Punching only succeeds inside the man’s own shift window and inside his site’s radius. Out of hours these two answer 400 with `OUTSIDE_PUNCH_WINDOW`, which is the gate working — run *Punch context* first and it names the reason.",
+      "item": [
+        {
+          "name": "Punch context",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/punch/context",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "punch",
+                "context"
+              ],
+              "query": [
+                {
+                  "key": "lat",
+                  "value": "24.8045",
+                  "disabled": true
+                },
+                {
+                  "key": "lng",
+                  "value": "46.617",
+                  "disabled": true
+                },
+                {
+                  "key": "lang",
+                  "value": "en",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Call this before drawing the button. `data.checks` is every gate in order with `{key, passed, label}` — the label describes the check **passing**, so it reads as a checklist. `data.blockedBy` is `{code, message}` for the first failure, or null when he may punch.\n\nThe labels and the message follow `Accept-Language` / `?lang=`."
+          },
+          "response": []
+        },
+        {
+          "name": "Punch in",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/punch/in",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "punch",
+                "in"
+              ]
+            },
+            "description": "Geofenced to the site. The selfie is stored and comes back as `data.attendance.checkInPhoto`. `data.distance` is how far out he was, in metres.\n\nA refusal is a 400 carrying the block `code` and the whole checklist in `errors`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lat\": 24.8045,\n  \"lng\": 46.617,\n  \"accuracy\": 12,\n  \"selfie\": \"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==\",\n  \"deviceId\": \"abc-123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Punch out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/punch/out",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "punch",
+                "out"
+              ]
+            },
+            "description": "Answers the worked minutes and `checkOutPhoto`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lat\": 24.8045,\n  \"lng\": 46.617,\n  \"selfie\": \"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "4 · My team",
+      "description": "Who this engineer or supervisor looks after.",
+      "item": [
+        {
+          "name": "My team today",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/team?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "team"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "scope",
+                  "value": "site",
+                  "disabled": true
+                },
+                {
+                  "key": "dayKey",
+                  "value": "2026-12-05",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Each man with today’s attendance beside him.\n\n`scope` is **`site`** (the default — everyone on his sites), **`all`** (the whole company) or **`picked`** (just the team he saved). `meta.picked` lists the ids he has chosen."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('teammateId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Save my team",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/team",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "team"
+              ]
+            },
+            "description": "The men he actually looks after. This used to live on the phone, so it was lost on reinstall and invisible to everyone else — it belongs on the account.\n\nHe may only pick from his own sites; anyone else is 403 `USER_NOT_ON_YOUR_SITE`. Read it back with `?scope=picked`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userIds\": [\n    \"{{teammateId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "5 · My requests",
+      "description": "Everything he raises himself. Each answers `data.code` (LV-2026-0001) and the frozen approval chain in `steps`.\n\n**Attachments** go in `attachments: [...]` — data-urls, or urls from *Upload a file*. They are stored as files, never as base64 in the database, and come back as `{key, url, name}` on the request and on the detail the approver reads.",
+      "item": [
+        {
+          "name": "My requests",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "status",
+                  "value": "pending",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "leave",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Newest first, each with where it has reached in its chain."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('requestId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One request",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/{{requestId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "{{requestId}}"
+              ]
+            },
+            "description": "The full thing: payload, attachments, every step and who signed it.\n\n`decision` is how it ended — `{status, note, at, by, step}` — and null while it is still moving. That is the one place to read a rejection reason from."
+          },
+          "response": []
+        },
+        {
+          "name": "Cancel a request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/{{requestId}}/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "{{requestId}}",
+                "cancel"
+              ]
+            },
+            "description": "Only while it is still pending.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"لم أعد بحاجة إليه\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Leave",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/leave",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "leave"
+              ]
+            },
+            "description": "`type` is annual | sick | emergency | unpaid.\n\n- **The medical report is required for a sick leave** — without it, 400 `ATTACHMENT_REQUIRED`.\n- `reason` is optional. Left blank it falls back to the name of the leave itself («إجازة مرضية»), in the language asked for.\n- `substituteId` is the stand-in, and is saved on the request.\n- One open leave request at a time: a second is 400 `LEAVE_REQUEST_OPEN`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"sick\",\n  \"fromKey\": \"2027-04-01\",\n  \"toKey\": \"2027-04-03\",\n  \"reason\": \"\",\n  \"substituteId\": \"{{teammateId}}\",\n  \"attachments\": [\n    \"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.request._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('requestId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Punch correction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/correction",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "correction"
+              ]
+            },
+            "description": "`correctionType` is missing_checkin | missing_checkout | wrong_project | wrong_time. Send `checkInAt` / `checkOutAt` as full ISO datetimes, and `projectId` for a wrong_project. They are stored exactly as sent and shown to the approver, along with `notes` and the attachment.\n\nA day a payroll run has already paid for is refused at the door, not after three signatures.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dayKey\": \"2026-11-29\",\n  \"correctionType\": \"missing_checkout\",\n  \"checkOutAt\": \"2026-11-29T16:00:00.000Z\",\n  \"reason\": \"نسيت تسجيل الانصراف\",\n  \"notes\": \"كنت في مهمة خارج الموقع\",\n  \"attachments\": [\n    \"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Any other request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/other",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "other"
+              ]
+            },
+            "description": "The catch-all. `category` is free text — letter, advance, transfer, whatever the app offers.\n\nFor the two-step attachment, run *Upload a file* first — it stores `{{uploadUrl}}` — then:\n\n```json\n\"attachments\": [\"{{uploadUrl}}\"]\n```\n\nPosting a data-url straight into `attachments` does exactly the same thing in one call.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"category\": \"letter\",\n  \"title\": \"طلب خطاب تعريف\",\n  \"details\": \"أرجو إصدار خطاب تعريف بالراتب موجّه للبنك.\",\n  \"attachments\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "New device",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/device",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "device"
+              ]
+            },
+            "description": "One account is bound to one phone. Until this is approved he cannot punch from the new one.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"deviceId\": \"new-phone-id\",\n  \"model\": \"iPhone 15\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Manual attendance for the team",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/manual",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "manual"
+              ]
+            },
+            "description": "Engineer / supervisor only — needs `attendance:create`.\n\n`movement` is in | out | both. `reason` is device_broken | no_signal | forgot_phone | new_employee | other.\n\n**Times:** full ISO, either `2026-11-28T05:00:00.000Z` (UTC, what the app sends) or `2026-11-28T08:00:00+03:00`. Both are accepted and kept exactly as sent. Never send `\"08:00\"` on its own.\n\nThe site proof photo goes in `attachments`, and `notes` is saved with it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"users\": [\n    \"{{teammateId}}\"\n  ],\n  \"dayKey\": \"2026-11-28\",\n  \"projectId\": \"{{projectId}}\",\n  \"movement\": \"both\",\n  \"reason\": \"device_broken\",\n  \"checkInAt\": \"2026-11-28T05:00:00.000Z\",\n  \"checkOutAt\": \"2026-11-28T14:00:00.000Z\",\n  \"notes\": \"الجهاز تعطل في الموقع\",\n  \"attachments\": [\n    \"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Extras — friday / occasion / hours",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/extras",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "extras"
+              ]
+            },
+            "description": "Needs `extras:create` (the app’s `overtime:create` is answered too).\n\n`type` is friday | occasion | hours.\n\n**The server works out the money, not the phone.** A day is salary ÷ 30 for staff, or the agreed daily rate for hired labour; `hours` is pro-rata over an 8-hour day. Send `amount` on a row only to override it.\n\nOne man can only be on one live sheet per day — a second claim is 409 `EXTRA_DUPLICATE`. A rejected sheet claims nobody.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"hours\",\n  \"dayKey\": \"2026-12-02\",\n  \"projectId\": \"{{projectId}}\",\n  \"items\": [\n    {\n      \"userId\": \"{{teammateId}}\",\n      \"hours\": 4\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.request && j.data.request._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('requestId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Safety gear order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/safety",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "safety"
+              ]
+            },
+            "description": "Needs `safety:create`.\n\nItem **names** are resolved against the catalogue, because that is what the storekeeper’s list shows. Sending ids is better, since a name can be edited — run *Safety catalogue* first, then:\n\n```json\n\"items\": [{ \"userId\": \"...\", \"itemIds\": [\"{{safetyItemId}}\"] }]\n```\n\nAn item nobody stocks comes back 400 `ITEM_NOT_FOUND` naming it — never dropped silently. `data.warnings` lists men asking again inside the reissue period, and anything out of stock.\n\nThe shelf is only emptied by the final signature.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"items\": [\n    {\n      \"userId\": \"{{teammateId}}\",\n      \"items\": [\n        \"خوذة\",\n        \"حذاء سلامة\"\n      ]\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "6 · Waiting for my signature",
+      "description": "«بانتظار توقيعي». No permission check on these routes on purpose: the chain frozen onto the request already names who signs it, and that is the thing that was agreed.",
+      "item": [
+        {
+          "name": "Waiting for me",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/approvals?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "approvals"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "type",
+                  "value": "leave,manual",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Oldest first, so what has waited longest comes up. `meta.pending` is the total."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('approvalId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Badge count",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/approvals/count",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "approvals",
+                "count"
+              ]
+            },
+            "description": "Just the number, for the tab badge."
+          },
+          "response": []
+        },
+        {
+          "name": "One request to judge",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/approvals/{{approvalId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "approvals",
+                "{{approvalId}}"
+              ]
+            },
+            "description": "Everything the signer needs, **including the attachments the requester sent**.\n\nDraw the buttons from `data.canAct` — do not work it out from his role."
+          },
+          "response": []
+        },
+        {
+          "name": "Approve",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/approvals/{{approvalId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "approvals",
+                "{{approvalId}}",
+                "approve"
+              ]
+            },
+            "description": "The note is optional here. If this was the last signature, `data.finished` is true and `data.applied` carries what the type handler actually did — the leave it created, the attendance it wrote, the stock it moved.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"موافق\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reject",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/approvals/{{approvalId}}/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "approvals",
+                "{{approvalId}}",
+                "reject"
+              ]
+            },
+            "description": "**The reason is required** — without it, 400 `NOTE_REQUIRED`. `note`, `reason` and `rejectionReason` are all accepted on the way in; on the way out there is one field, `decisionNote`, and the `decision` block around it.\n\n> Running the folder straight through, *Approve* above has already signed `{{approvalId}}` and moved it on, so this one answers 403 `NOT_YOUR_STEP`. Re-run *Waiting for me* first to pick up the next request.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"غير مبرر\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "7 · Field work (engineer / supervisor)",
+      "description": "The screens a man runs the site from. Everything here raises a request — nothing is done on the spot.",
+      "item": [
+        {
+          "name": "Safety catalogue",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/safety/catalog",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "safety",
+                "catalog"
+              ]
+            },
+            "description": "The shelf, so the app stops carrying a hard-coded list. Each row: `{id, name, nameEn, unit, inStock, low, reissueDays}`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0].id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('safetyItemId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rental men on this site",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/rentals?projectId={{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "rentals"
+              ],
+              "query": [
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}"
+                }
+              ]
+            },
+            "description": "Each row `{id, name, job, present, since}`. If the man is already signed in on another site today, `dupDate` and `dupSite` say where — that is the duplicate warning the app shows before anyone claims him twice."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0].id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('rentalWorkerId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rental attendance for a range",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/rentals/attendance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "rentals",
+                "attendance"
+              ]
+            },
+            "description": "Needs `rental_attendance:create`. Marks every day in the range present for everyone listed.\n\nThe sheet **freezes each man’s daily rate** at the moment it is raised, so a later rate change cannot rewrite history. Nobody is paid until it is signed.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-01\",\n  \"to\": \"2026-12-03\",\n  \"workers\": [\n    \"{{rentalWorkerId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Stop a rental man",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/rentals/{{rentalWorkerId}}/stop",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "rentals",
+                "{{rentalWorkerId}}",
+                "stop"
+              ]
+            },
+            "description": "Needs `rental_workers:create`.\n\n`reason` is **no_need | worker_request | discipline** — anything else is refused. He keeps working until the request is signed.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"date\": \"2026-12-31\",\n  \"reason\": \"no_need\",\n  \"notes\": \"انتهت الأعمال في الموقع\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Machines",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/equipment",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "equipment"
+              ],
+              "query": [
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "`{id, code, name, projectId, from, down}`. **`projectId: null` means it is free to take.** `down` is a machine under repair — it cannot be moved."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = (j.data.items.filter(function (e) { return !e.projectId && !e.down; })[0] || j.data.items[0]).id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('equipmentId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Bring machines onto the site",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/equipment/assign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "equipment",
+                "assign"
+              ]
+            },
+            "description": "Several at once. `data.moved` is what came; `data.skipped` is what did not and why — `IN_MAINTENANCE` or `ALREADY_THERE` — rather than failing the whole call.\n\nMoving a machine closes the stay it was on.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-05\",\n  \"ids\": [\n    \"{{equipmentId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Report a breakdown / a repair",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/equipment/{{equipmentId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "equipment",
+                "{{equipmentId}}",
+                "status"
+              ]
+            },
+            "description": "Send `down: false` when it is running again.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"down\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Release a machine",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/equipment/{{equipmentId}}/release",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "equipment",
+                "{{equipmentId}}",
+                "release"
+              ]
+            },
+            "description": "Sends it back to the yard and closes the stay, answering with how many days it was here."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "8 · Messages",
+      "description": "Circulars, warnings and tasks addressed to him — and the letters he sends up.",
+      "item": [
+        {
+          "name": "Inbox",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/inbox?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "inbox"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "unread",
+                  "value": "true",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Only what was addressed to him. A recipient never sees the whole receipt grid."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('messageId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Open a message",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/inbox/{{messageId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "inbox",
+                "{{messageId}}"
+              ]
+            },
+            "description": "Opening it marks it read, and the sender sees that come back."
+          },
+          "response": []
+        },
+        {
+          "name": "Reply to a message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/inbox/{{messageId}}/reply",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "inbox",
+                "{{messageId}}",
+                "reply"
+              ]
+            },
+            "description": "A warning is not answered by reading it — it stays owing a reply until this. Once only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reply\": \"تم الاطلاع، وسألتزم.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Write to the administration",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/inbox",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "inbox"
+              ]
+            },
+            "description": "Lands in HR’s inbox and the owner’s, because those are the people who answer. Takes `attachments` the same way a request does.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"subject\": \"طلب خطاب تعريف\",\n  \"body\": \"أرجو إصدار خطاب تعريف بالراتب.\",\n  \"attachments\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "My messages (رسائلي)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/messages?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "messages"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "What he sent, and who answered. Each row carries `stats {sent, read, replied}` and `replies[]`.\n\n`GET /me/inbox?box=sent` is the same list under the other name."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "9 · Notifications",
+      "description": "Push lands here too, so the list is the source of truth.",
+      "item": [
+        {
+          "name": "Notifications",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/notifications?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "unread",
+                  "value": "true",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('notificationId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Mark one read",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/notifications/{{notificationId}}/read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "notifications",
+                "{{notificationId}}",
+                "read"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Mark all read",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/notifications/read-all",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "notifications",
+                "read-all"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Save push token",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/device/push-token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "device",
+                "push-token"
+              ]
+            },
+            "description": "Call it on every launch — a token is rotated by the OS without warning.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pushToken\": \"fcm-token-here\",\n  \"model\": \"iPhone 15\",\n  \"deviceId\": \"abc-123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "10 · Uploads",
+      "description": "The alternative to posting base64 inside a request body.",
+      "item": [
+        {
+          "name": "Upload a file",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/uploads",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads"
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "folder",
+                  "value": "requests",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Multipart, field name `file`. Answers `{url, key, size, contentType}`; send the `url` back in `attachments: [...]` on any request.\n\njpeg / png / webp / heic / pdf, up to 8 MB.\n\nPosting the data-url straight into `attachments` still works and is stored exactly the same way — use whichever suits the screen."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.url; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('uploadUrl', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:7000/api/v1",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "projectId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "teammateId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "requestId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "approvalId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "messageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "notificationId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "rentalWorkerId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "equipmentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "safetyItemId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uploadUrl",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

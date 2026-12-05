@@ -1,0 +1,497 @@
+const User = require('../models/User');
+const Role = require('../models/Role');
+const Project = require('../models/Project');
+const Shift = require('../models/Shift');
+const ApiError = require('../utils/ApiError');
+const asyncHandler = require('../utils/asyncHandler');
+const { ok, created, paginated } = require('../utils/response');
+const { getPage, paginateQuery } = require('../utils/paginate');
+const { nextCode } = require('../utils/code');
+const bunny = require('../utils/bunny');
+const emailUtil = require('../utils/email');
+const audit = require('../utils/audit');
+const env = require('../config/env');
+const {
+  CODE_PREFIX,
+  USER_STATUS,
+  ROLE_VALUES,
+  DEVICE_STATUS,
+} = require('../config/constants');
+
+/** How a status change reads in the staff file. */
+const STATUS_WORD = {
+  [USER_STATUS.SUSPENDED]: 'إيقاف عن العمل',
+  [USER_STATUS.ON_LEAVE]: 'إجازة',
+  [USER_STATUS.ACTIVE]: 'عودة للعمل',
+};
+
+const LIST_FIELDS =
+  'code name nameEn accountNumber email phone role jobTitle department nationality ' +
+  'status salary payType projects shift hireDate avatar iqamaNumber nationalId hasPassport device';
+
+/** Turns the query string into a mongo filter. */
+function buildFilter(query) {
+  const filter = {};
+
+  if (query.search) {
+    const rx = new RegExp(String(query.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [
+      { name: rx },
+      { nameEn: rx },
+      { code: rx },
+      { accountNumber: rx },
+      { email: rx },
+      { phone: rx },
+      { iqamaNumber: rx },
+      { nationalId: rx },
+      { jobTitle: rx },
+    ];
+  }
+
+  if (query.role) filter.role = { $in: String(query.role).split(',') };
+  if (query.status) filter.status = { $in: String(query.status).split(',') };
+  if (query.project) filter.projects = query.project;
+  if (query.shift) filter.shift = query.shift;
+  if (query.department) filter.department = query.department;
+  if (query.payType) filter.payType = query.payType;
+  if (query.noShift === 'true') filter.shift = { $exists: false };
+  if (query.noProject === 'true') filter.projects = { $size: 0 };
+
+  return filter;
+}
+
+/**
+ * GET /users
+ * Paginated at a fixed 20 per page. Supports search + role/status/project/shift
+ * filters, and returns the status counters the dashboard header shows.
+ */
+exports.list = asyncHandler(async (req, res) => {
+  const { page } = getPage(req);
+  const filter = buildFilter(req.query);
+
+  const result = await paginateQuery(User, filter, {
+    page,
+    sort: { createdAt: -1 },
+    select: LIST_FIELDS,
+    populate: [
+      { path: 'projects', select: 'name nameEn' },
+      { path: 'shift', select: 'name type' },
+    ],
+  });
+
+  const counters = await User.aggregate([
+    { $match: filter },
+    { $group: { _id: '$status', n: { $sum: 1 } } },
+  ]);
+
+  return paginated(res, result, 'OK', {
+    counters: {
+      total: result.total,
+      active: counters.find((c) => c._id === USER_STATUS.ACTIVE)?.n || 0,
+      onLeave: counters.find((c) => c._id === USER_STATUS.ON_LEAVE)?.n || 0,
+      suspended: counters.find((c) => c._id === USER_STATUS.SUSPENDED)?.n || 0,
+    },
+  });
+});
+
+/** GET /users/:id */
+exports.get = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id)
+    .populate('projects', 'name nameEn area radius location locked')
+    .populate('shift')
+    .populate('directManager', 'code name nameEn role');
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const role = await Role.findOne({ key: user.role }).lean();
+  return ok(res, { user: user.toPublic(), role });
+});
+
+/**
+ * POST /users
+ * The account number is the login id, so it is required and unique.
+ * The password defaults to the configured one and must be changed on first use.
+ */
+exports.create = asyncHandler(async (req, res) => {
+  const body = req.body;
+
+  const clash = await User.findOne({
+    $or: [
+      { accountNumber: body.accountNumber },
+      ...(body.email ? [{ email: String(body.email).toLowerCase() }] : []),
+    ],
+  });
+  if (clash) {
+    throw ApiError.conflict(
+      clash.accountNumber === body.accountNumber
+        ? 'This account number is already used'
+        : 'This email is already used',
+      'USER_EXISTS'
+    );
+  }
+
+  if (body.projects?.length) {
+    const found = await Project.countDocuments({ _id: { $in: body.projects } });
+    if (found !== body.projects.length) throw ApiError.badRequest('Unknown project in the list', 'BAD_PROJECT');
+  }
+  if (body.shift && !(await Shift.exists({ _id: body.shift }))) {
+    throw ApiError.badRequest('Unknown shift', 'BAD_SHIFT');
+  }
+
+  const password = body.password || env.defaultPassword;
+  const user = await User.create({
+    ...body,
+    code: body.code || (await nextCode(CODE_PREFIX.USER)),
+    password,
+    mustChangePassword: !body.password,
+  });
+
+  if (user.email) {
+    emailUtil.sendWelcome({
+      to: user.email,
+      name: user.name,
+      accountNumber: user.accountNumber,
+      password,
+    });
+  }
+
+  audit.log(req, {
+    action: 'user.create',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `${user.name} added as ${user.role}`,
+  });
+
+  return created(res, { user: user.toPublic() }, 'Employee created');
+});
+
+/** PATCH /users/:id */
+exports.update = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const before = user.toPublic();
+  const editable = [
+    'name', 'nameEn', 'email', 'phone', 'jobTitle', 'department', 'nationality',
+    'iqamaNumber', 'nationalId', 'hasPassport', 'salary', 'payType', 'hireDate',
+    'endDate', 'returnDate', 'directManager', 'projects', 'shift', 'accountNumber',
+  ];
+  editable.forEach((f) => {
+    if (req.body[f] !== undefined) user[f] = req.body[f];
+  });
+
+  // The role is a plain string on the user — this is the only place it changes.
+  if (req.body.role !== undefined) {
+    if (!ROLE_VALUES.includes(req.body.role)) throw ApiError.badRequest('Unknown role', 'BAD_ROLE');
+    user.role = req.body.role;
+  }
+
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.update',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `${user.name} updated`,
+    before,
+    after: user.toPublic(),
+  });
+
+  return ok(res, { user: user.toPublic() }, 'Employee updated');
+});
+
+/**
+ * PATCH /users/:id/status
+ * body: { status, reason? }
+ * Suspending an account also stops it from punching — the attendance gate
+ * checks the status on every punch.
+ */
+exports.setStatus = asyncHandler(async (req, res) => {
+  const { status, reason, returnDate } = req.body;
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const before = user.status;
+  user.status = status;
+  if (status === USER_STATUS.SUSPENDED && !user.endDate) user.endDate = new Date();
+  if (status === USER_STATUS.ACTIVE) {
+    user.endDate = undefined;
+    user.returnDate = undefined;
+  } else if (returnDate) {
+    user.returnDate = new Date(returnDate);
+  }
+
+  // A status change without a line in the file is a change nobody can explain
+  // later, so write one here rather than hoping the caller posts a note too.
+  const note = status === USER_STATUS.ACTIVE
+    ? `عودة للعمل${reason ? ` — ${reason}` : ''}`
+    : `${STATUS_WORD[status] || status}${user.returnDate ? ` حتى ${user.returnDate.toISOString().slice(0, 10)}` : ''}${reason ? ` — ${reason}` : ''}`;
+  user.notes.unshift({ text: note, by: req.user.id, byName: req.user.name });
+
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.status',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `${user.name}: ${before} -> ${status}${reason ? ` (${reason})` : ''}`,
+    before: { status: before },
+    after: { status },
+  });
+
+  return ok(res, { user: user.toPublic() }, 'Status updated');
+});
+
+/**
+ * PUT /users/:id/projects
+ * body: { projects: [id] }  — the sites this employee may punch from.
+ */
+exports.setProjects = asyncHandler(async (req, res) => {
+  const { projects = [] } = req.body;
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const found = await Project.countDocuments({ _id: { $in: projects } });
+  if (found !== projects.length) throw ApiError.badRequest('Unknown project in the list', 'BAD_PROJECT');
+
+  const before = user.projects.map(String);
+  user.projects = projects;
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.projects',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `${user.name} assigned to ${projects.length} site(s)`,
+    before: { projects: before },
+    after: { projects },
+  });
+
+  await user.populate('projects', 'name nameEn area radius location');
+  return ok(res, { user: user.toPublic() }, 'Sites updated');
+});
+
+/**
+ * POST /users/assign-projects
+ * body: { users: [id], projects: [id], mode: 'replace' | 'add' | 'remove' }
+ * The bulk "assign sites to employees" action on the sites page.
+ */
+exports.bulkAssignProjects = asyncHandler(async (req, res) => {
+  const { users = [], projects = [], mode = 'replace' } = req.body;
+
+  const update =
+    mode === 'add'
+      ? { $addToSet: { projects: { $each: projects } } }
+      : mode === 'remove'
+      ? { $pull: { projects: { $in: projects } } }
+      : { $set: { projects } };
+
+  const result = await User.updateMany({ _id: { $in: users } }, update);
+
+  audit.log(req, {
+    action: 'user.bulk_projects',
+    entity: 'User',
+    summary: `${result.modifiedCount} employee(s) ${mode} ${projects.length} site(s)`,
+  });
+
+  return ok(res, { matched: result.matchedCount, modified: result.modifiedCount }, 'Sites assigned');
+});
+
+/**
+ * POST /users/assign-shift
+ * body: { users: [id], shift: id }
+ */
+exports.bulkAssignShift = asyncHandler(async (req, res) => {
+  const { users = [], shift } = req.body;
+  if (shift && !(await Shift.exists({ _id: shift }))) {
+    throw ApiError.badRequest('Unknown shift', 'BAD_SHIFT');
+  }
+
+  const result = await User.updateMany(
+    { _id: { $in: users } },
+    shift ? { $set: { shift } } : { $unset: { shift: '' } }
+  );
+
+  audit.log(req, {
+    action: 'user.bulk_shift',
+    entity: 'User',
+    summary: `Shift set for ${result.modifiedCount} employee(s)`,
+  });
+
+  return ok(res, { matched: result.matchedCount, modified: result.modifiedCount }, 'Shift assigned');
+});
+
+/** POST /users/:id/reset-password — admin reset, forces a change on next sign-in. */
+exports.resetPassword = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id).select('+password');
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const password = req.body.password || env.defaultPassword;
+  user.password = password;
+  user.mustChangePassword = true;
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.reset_password',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `Password reset for ${user.name}`,
+  });
+
+  return ok(res, { mustChangePassword: true }, 'Password reset');
+});
+
+/** POST /users/:id/avatar — multipart field `file`. */
+exports.uploadAvatar = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const uploaded = await bunny.uploadFile(req.file, 'avatars', bunny.IMAGE_TYPES);
+  if (user.avatar?.key) bunny.remove(user.avatar.key);
+
+  user.avatar = { key: uploaded.key, url: uploaded.url };
+  await user.save();
+
+  return ok(res, { avatar: user.avatar }, 'Photo updated');
+});
+
+/**
+ * POST /users/:id/device
+ * body: { action: 'approve' | 'reject' | 'unbind' }
+ * Handles the "new phone needs activation" flow from the owner side.
+ */
+exports.manageDevice = asyncHandler(async (req, res) => {
+  const { action } = req.body;
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  if (action === 'approve') {
+    if (!user.device?.pendingDeviceId) {
+      throw ApiError.badRequest('There is no pending device', 'NO_PENDING_DEVICE');
+    }
+    user.device.deviceId = user.device.pendingDeviceId;
+    user.device.model = user.device.pendingModel;
+    user.device.status = DEVICE_STATUS.BOUND;
+    user.device.boundAt = new Date();
+    user.device.pendingDeviceId = undefined;
+    user.device.pendingModel = undefined;
+  } else if (action === 'reject') {
+    user.device.pendingDeviceId = undefined;
+    user.device.pendingModel = undefined;
+    user.device.status = user.device.deviceId ? DEVICE_STATUS.BOUND : DEVICE_STATUS.NONE;
+  } else if (action === 'unbind') {
+    user.device = { status: DEVICE_STATUS.NONE };
+  } else {
+    throw ApiError.badRequest('action must be approve, reject or unbind', 'BAD_ACTION');
+  }
+
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.device',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `Device ${action} for ${user.name}`,
+  });
+
+  return ok(res, { device: user.device }, 'Device updated');
+});
+
+/** DELETE /users/:id — suspends rather than destroys unless `hard=true`. */
+exports.remove = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  if (req.query.hard === 'true') {
+    await user.deleteOne();
+    audit.log(req, {
+      action: 'user.delete',
+      entity: 'User',
+      entityCode: user.code,
+      summary: `${user.name} deleted`,
+    });
+    return ok(res, null, 'Employee deleted');
+  }
+
+  user.status = USER_STATUS.SUSPENDED;
+  user.endDate = new Date();
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.suspend',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `${user.name} suspended`,
+  });
+
+  return ok(res, { user: user.toPublic() }, 'Employee suspended');
+});
+
+/**
+ * POST /users/:id/notes
+ * A line in the staff file — the reason behind a stop, a warning given by
+ * hand, a promise made. Newest first, because that is what HR reads.
+ */
+exports.addNote = asyncHandler(async (req, res) => {
+  const text = String(req.body.text || '').trim();
+  if (!text) throw ApiError.badRequest('A note needs text', 'NOTE_EMPTY');
+
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  user.notes.unshift({ text, by: req.user.id, byName: req.user.name });
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.note',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `Note added to ${user.name}`,
+  });
+
+  return created(res, { notes: user.notes }, 'Note added');
+});
+
+/** DELETE /users/:id/notes/:noteId */
+exports.removeNote = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const note = user.notes.id(req.params.noteId);
+  if (!note) throw ApiError.notFound('Note not found', 'NOTE_NOT_FOUND');
+  note.deleteOne();
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.note.delete',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: `Note removed from ${user.name}`,
+  });
+
+  return ok(res, { notes: user.notes }, 'Note removed');
+});
+
+/** GET /users/options — light list for pickers (no pagination, capped). */
+exports.options = asyncHandler(async (req, res) => {
+  const filter = {};
+  if (req.query.project) filter.projects = req.query.project;
+  if (req.query.role) filter.role = { $in: String(req.query.role).split(',') };
+  if (req.query.status !== 'all') filter.status = { $ne: USER_STATUS.SUSPENDED };
+
+  const users = await User.find(filter)
+    .select('code name nameEn accountNumber jobTitle role iqamaNumber nationalId avatar')
+    .sort({ name: 1 })
+    .limit(500)
+    .lean();
+
+  return ok(res, { users });
+});
