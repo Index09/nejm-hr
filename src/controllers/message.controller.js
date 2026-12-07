@@ -132,6 +132,8 @@ exports.create = asyncHandler(async (req, res) => {
     entity: 'Message',
     entityId: message._id,
     entityCode: message.code,
+    // so a tap opens the full text instead of just the 120-character body
+    data: { messageId: String(message._id), code: message.code },
   });
 
   audit.log(req, {

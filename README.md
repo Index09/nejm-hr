@@ -92,7 +92,7 @@ Two collections in [`postman/`](postman), one per client, plus a shared environm
 
 | File | Covers |
 |---|---|
-| `Najm-HR-Mobile.postman_collection.json` | 54 requests in 10 folders — every route a phone can reach, in the order a tester meets them |
+| `Najm-HR-Mobile.postman_collection.json` | 56 requests in 10 folders — every route a phone can reach, in the order a tester meets them |
 | `Najm-HR-Dashboard.postman_collection.json` | 140 requests in 22 folders — one folder per screen in the dashboard sidebar |
 | `Najm-HR-local.postman_environment.json` | `baseUrl` and `token` |
 
@@ -101,7 +101,7 @@ stores `{{token}}` for every other request. In the dashboard collection, run the
 in *Pick ids* next; they fill `{{userId}}`, `{{projectId}}` and `{{shiftId}}` from seeded rows,
 and the list requests fill the rest as you go.
 
-Between them the two collections cover all 184 routes the server serves. The mobile collection
+Between them the two collections cover all 186 routes the server serves. The mobile collection
 runs top to bottom on a freshly seeded database: the team is picked before anything is raised
 for one of them, and each list stores the id the requests below it need.
 
@@ -121,7 +121,7 @@ src/
                 email, bunnycdn, firebase (unused), pagination, audit
   seed/         demo data taken from the two prototypes
 tests/
-  smoke.js      343 end-to-end checks against an in-memory MongoDB
+  smoke.js      395 end-to-end checks against an in-memory MongoDB
 ```
 
 **Route → controller. No service layer.** A route file only declares the path, the middleware

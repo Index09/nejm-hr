@@ -327,7 +327,7 @@ async function extraSheet(request) {
 
 /**
  * safety order
- * payload: { rows: [{ userId|workerId, name, itemId, quantity }], projectId }
+ * payload: { rows: [{ userId|workerId, name, itemId, variant, quantity }], projectId }
  * The last signature is what moves the stock — nothing before it touches a
  * shelf. A line with nothing left on the shelf is reported, not silently lost.
  */
@@ -351,6 +351,7 @@ async function safetyOrder(request) {
     const out = await safety.issue({
       item,
       who,
+      variant: row.variant || null,
       quantity: row.quantity || 1,
       at,
       project: p.projectId,
@@ -363,7 +364,7 @@ async function safetyOrder(request) {
       notify.push(row.userId, {
         type: NOTIFICATION_TYPE.SAFETY,
         title: 'تم صرف مهمات سلامة لك',
-        body: `${item.name} — ${at}`,
+        body: `${row.variant ? `${item.name} (${row.variant})` : item.name} — ${at}`,
         entity: 'Request',
         entityId: request._id,
         entityCode: request.code,

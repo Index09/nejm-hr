@@ -154,6 +154,12 @@ router.post('/team', approvals.saveTeam);
 
 /* inbox — circulars, warnings, tasks and letters addressed to me */
 router.get('/messages', approvals.sentMessages);
+/* writing back on something I sent — the other half of the conversation */
+router.post(
+  '/messages/:id/reply',
+  validate({ reply: { required: true, minLength: 1 } }),
+  approvals.replyOnSent
+);
 router.post(
   '/inbox',
   validate({ subject: { required: true, minLength: 2 }, body: { required: true, minLength: 2 } }),

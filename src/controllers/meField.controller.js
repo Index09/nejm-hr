@@ -166,7 +166,7 @@ exports.requestExtras = asyncHandler(async (req, res) => {
 /** GET /me/safety/catalog — what the storekeeper actually has on the shelf. */
 exports.safetyCatalog = asyncHandler(async (req, res) => {
   const items = await SafetyItem.find({ active: true })
-    .select('name nameEn unit quantity minQuantity reissueDays')
+    .select('name nameEn unit quantity minQuantity reissueDays variantLabel variantOptions')
     .sort({ name: 1 })
     .lean();
 
@@ -179,17 +179,54 @@ exports.safetyCatalog = asyncHandler(async (req, res) => {
       inStock: i.quantity,
       low: i.quantity <= i.minQuantity,
       reissueDays: i.reissueDays,
+      // null when the item has no size or kind to pick
+      variantLabel: i.variantOptions?.length ? i.variantLabel || 'الخيار' : null,
+      variantOptions: i.variantOptions || [],
     })),
   });
 });
 
 /**
+ * Strips a trailing size or kind off an item name: «حذاء سلامة 42» is still
+ * «حذاء سلامة», with 42 as the variant. The app builds its labels that way,
+ * and the shelf does not stock one line per size.
+ */
+function splitVariant(raw, byName) {
+  const name = String(raw).trim();
+  if (byName.has(name.toLowerCase())) return { item: byName.get(name.toLowerCase()), variant: null };
+
+  const words = name.split(/\s+/);
+  for (let keep = words.length - 1; keep > 0; keep -= 1) {
+    const head = words.slice(0, keep).join(' ').toLowerCase();
+    if (byName.has(head)) {
+      return { item: byName.get(head), variant: words.slice(keep).join(' ') };
+    }
+  }
+  return { item: null, variant: null };
+}
+
+/**
  * POST /me/requests/safety
- * body: { projectId?, items: [{ userId|workerId, items: ["خوذة", ...] | itemIds: [id] }] }
+ * body: {
+ *   projectId?,
+ *   items: [{
+ *     userId | workerId,       // `rental: true` means userId is a RentalWorker
+ *     rental?: boolean,
+ *     items?:   ["خوذة", "حذاء سلامة 42"],
+ *     itemIds?: [id],
+ *     variants?: [{ itemId?, item?, value }],
+ *     quantity?: 1,
+ *   }],
+ * }
  *
  * The app sends item names because that is what the storekeeper's list shows.
  * Names are resolved against the catalogue here; sending `itemIds` from
  * `GET /me/safety/catalog` is better, because a name can be edited.
+ *
+ * A size or a kind reaches this three ways, because the app has all three to
+ * hand: `variants`, a name with the size on the end, or nothing at all. They
+ * all end up in the same place — `row.variant`, frozen onto the issue row the
+ * storekeeper hands over against.
  */
 exports.requestSafety = asyncHandler(async (req, res) => {
   const account = req.account;
@@ -197,7 +234,9 @@ exports.requestSafety = asyncHandler(async (req, res) => {
   if (!groups.length) throw ApiError.badRequest('اختر عاملًا وصنفًا واحدًا على الأقل', 'NO_ROWS');
 
   const projectId = req.body.projectId || myProjectIds(account)[0] || null;
-  const catalogue = await SafetyItem.find({ active: true }).select('name nameEn quantity').lean();
+  const catalogue = await SafetyItem.find({ active: true })
+    .select('name nameEn quantity variantLabel variantOptions')
+    .lean();
   const byName = new Map();
   for (const item of catalogue) {
     byName.set(item.name.trim().toLowerCase(), item);
@@ -211,46 +250,81 @@ exports.requestSafety = asyncHandler(async (req, res) => {
   const unknown = [];
 
   for (const group of groups) {
-    const who = group.userId
-      ? await User.findById(group.userId).select('name').lean()
-      : await RentalWorker.findById(group.workerId).select('name').lean();
+    /* The app sends a hired man in the same list as the staff, with his id
+       from GET /me/rentals under `userId` and `rental: true`. Either spelling
+       is taken, and an id that is not a User is tried against the hired men
+       before anybody is told he does not exist. */
+    const rentalId = group.workerId || (group.rental ? group.userId : null);
+    let who = rentalId
+      ? await RentalWorker.findById(rentalId).select('name').lean()
+      : await User.findById(group.userId).select('name').lean();
+    let isRental = Boolean(rentalId);
+    if (!who && !isRental && group.userId) {
+      who = await RentalWorker.findById(group.userId).select('name').lean();
+      isRental = Boolean(who);
+    }
     if (!who) throw ApiError.badRequest('أحد الأشخاص غير موجود', 'PERSON_NOT_FOUND');
 
+    const personId = isRental ? (rentalId || group.userId) : group.userId;
+    const whose = isRental ? { worker: personId } : { user: personId };
+
+    /* value by item id, and by item name, whichever the app used */
+    const variantById = new Map();
+    const variantByName = new Map();
+    for (const v of group.variants || []) {
+      if (v.value === undefined || v.value === null || v.value === '') continue;
+      if (v.itemId) variantById.set(String(v.itemId), String(v.value));
+      if (v.item) variantByName.set(String(v.item).trim().toLowerCase(), String(v.value));
+    }
+
     const wanted = [
-      ...(group.itemIds || []).map((id) => byId.get(String(id))),
-      ...(group.items || []).map((name) => byName.get(String(name).trim().toLowerCase())),
+      ...(group.itemIds || []).map((id) => ({ item: byId.get(String(id)), variant: null })),
+      ...(group.items || []).map((name) => splitVariant(name, byName)),
     ];
 
     (group.items || []).forEach((name, i) => {
-      if (!wanted[(group.itemIds || []).length + i]) unknown.push(name);
+      if (!wanted[(group.itemIds || []).length + i].item) unknown.push(name);
     });
 
-    for (const item of wanted.filter(Boolean)) {
+    for (const { item, variant: fromName } of wanted.filter((w) => w.item)) {
       const quantity = Number(group.quantity) || 1;
-      const warning = await safety.reissueWarning(
-        item,
-        group.userId ? { user: group.userId } : { worker: group.workerId },
-        at
-      );
+      const variant = variantById.get(String(item._id))
+        || variantByName.get(item.name.trim().toLowerCase())
+        || fromName
+        || null;
+
+      if (variant && item.variantOptions?.length && !item.variantOptions.includes(variant)) {
+        throw ApiError.badRequest(
+          `${item.name}: ${variant} ليس من الخيارات المتاحة (${item.variantOptions.join('، ')})`,
+          'BAD_VARIANT'
+        );
+      }
+
+      const warning = await safety.reissueWarning(item, whose, at);
 
       rows.push({
-        userId: group.userId || null,
-        workerId: group.workerId || null,
+        userId: isRental ? null : group.userId,
+        workerId: isRental ? personId : null,
+        rental: isRental,
         name: who.name,
         itemId: String(item._id),
         itemName: item.name,
+        variant,
         quantity,
       });
 
       if (warning.warn) {
         warnings.push({
-          name: who.name, item: item.name,
+          name: who.name, item: item.name, variant,
           lastIssuedKey: warning.lastIssuedKey, daysSince: warning.daysSince,
           windowDays: warning.windowDays,
         });
       }
       if (item.quantity < quantity) {
-        warnings.push({ name: who.name, item: item.name, outOfStock: true, available: item.quantity });
+        warnings.push({
+          name: who.name, item: item.name, variant,
+          outOfStock: true, available: item.quantity,
+        });
       }
     }
   }
@@ -268,7 +342,10 @@ exports.requestSafety = asyncHandler(async (req, res) => {
     requester: account,
     project: projectId,
     title: strings.t(req.lang, 'requestTitle', 'safety'),
-    summary: rows.map((r) => `${r.name}: ${r.itemName}`).join('، '),
+    // the size is half the order, so it belongs in the line the storekeeper reads
+    summary: rows
+      .map((r) => `${r.name}: ${r.variant ? `${r.itemName} (${r.variant})` : r.itemName}`)
+      .join('، '),
     payload: { rows, projectId },
     subjects: rows.map((r) => r.userId).filter(Boolean),
   });

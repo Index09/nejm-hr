@@ -1,13 +1,41 @@
 const { Schema, model } = require('mongoose');
 const { MESSAGE_TYPE, MESSAGE_TARGET } = require('../config/constants');
 
-/** One recipient's receipt. The row exists from the moment the message is sent. */
+/** One line in a conversation — written by either side. */
+const threadLineSchema = new Schema(
+  {
+    by: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    byName: String,
+    text: { type: String, required: true, trim: true },
+    at: { type: Date, default: Date.now },
+    /**
+     * One line written into several conversations at once — the sender
+     * answering everybody he wrote to — carries the same id in each, so the
+     * sender's own flat view shows it once instead of once per recipient.
+     */
+    lineId: String,
+  },
+  { _id: false }
+);
+
+/**
+ * One recipient's receipt. The row exists from the moment the message is sent.
+ *
+ * `thread` is the conversation between the sender and this one person, and it
+ * lives here rather than on the message for a reason: a warning goes out to
+ * five men at once, and what each of them answers is between him and HR. A
+ * shared thread would show every man the others' excuses.
+ *
+ * `reply` and `repliedAt` are still the first answer, because that — not the
+ * chatter after it — is what "he answered the warning" means.
+ */
 const receiptSchema = new Schema(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     readAt: Date,
     reply: String,
     repliedAt: Date,
+    thread: { type: [threadLineSchema], default: [] },
   },
   { _id: true }
 );

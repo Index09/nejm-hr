@@ -17,6 +17,9 @@ const notificationSchema = new Schema(
     entity: String,
     entityId: { type: Schema.Types.ObjectId },
     entityCode: String,
+    /** Anything else the app needs to route the tap. Read through the
+     *  `data` the list builds, never straight off the row. */
+    data: Schema.Types.Mixed,
 
     readAt: Date,
   },

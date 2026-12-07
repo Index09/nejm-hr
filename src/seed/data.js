@@ -374,9 +374,12 @@ const rentalWorkers = [
 
 /* ---------------- safety stock ---------------- */
 const safetyItems = [
-  { name: 'حذاء سلامة', nameEn: 'Safety boots', unit: 'زوج', quantity: 42, minQuantity: 10, reissueDays: 180 },
-  { name: 'خوذة', nameEn: 'Helmet', unit: 'قطعة', quantity: 18, minQuantity: 10, reissueDays: 365 },
-  { name: 'سترة عاكسة', nameEn: 'Hi-vis vest', unit: 'قطعة', quantity: 6, minQuantity: 10, reissueDays: 180 },
+  { name: 'حذاء سلامة', nameEn: 'Safety boots', unit: 'زوج', quantity: 42, minQuantity: 10, reissueDays: 180,
+    variantLabel: 'المقاس', variantOptions: ['40', '41', '42', '43', '44', '45'] },
+  { name: 'خوذة', nameEn: 'Helmet', unit: 'قطعة', quantity: 18, minQuantity: 10, reissueDays: 365,
+    variantLabel: 'النوع', variantOptions: ['عامل', 'مهندس'] },
+  { name: 'سترة عاكسة', nameEn: 'Hi-vis vest', unit: 'قطعة', quantity: 6, minQuantity: 10, reissueDays: 180,
+    variantLabel: 'النوع', variantOptions: ['عامل', 'مهندس'] },
   { name: 'نظارة واقية', nameEn: 'Safety goggles', unit: 'قطعة', quantity: 25, minQuantity: 10, reissueDays: 120 },
   { name: 'قفازات عمل', nameEn: 'Work gloves', unit: 'زوج', quantity: 60, minQuantity: 20, reissueDays: 30 },
   { name: 'كمامة', nameEn: 'Dust mask', unit: 'قطعة', quantity: 120, minQuantity: 30, reissueDays: 7 },

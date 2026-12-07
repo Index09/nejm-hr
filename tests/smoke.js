@@ -20,6 +20,12 @@ async function main() {
   process.env.MONGO_URI = mongod.getUri('najm_hr_test');
   process.env.JWT_SECRET = 'smoke-secret';
   process.env.NODE_ENV = 'test';
+  /* Before anything requires src/config/env, which reads it once: the urls
+     the app builds for stored files have to point back at this server. On a
+     random port they pointed at whatever happened to be on the default one,
+     so "the photo is served" could pass for the wrong reason. */
+  const PORT = 7119;
+  process.env.PUBLIC_URL = `http://127.0.0.1:${PORT}`;
 
   const { connectDB } = req('src/config/db');
   const mongoose = require('mongoose');
@@ -31,11 +37,15 @@ async function main() {
   check('users seeded', seeded.users === 15, `got ${seeded.users}`);
   check('sites seeded', seeded.projects === 5, `got ${seeded.projects}`);
 
-  /* ---- boot the real express app ---- */
+  /* ---- boot the real express app ----
+     The port is fixed and PUBLIC_URL is set before the app is required, so
+     the urls it builds for stored files point back at this server. On a
+     random port they pointed at whatever happened to be on the default one,
+     which made "the photo is served" pass for the wrong reason. */
   const app = req('src/app');
-  const server = app.listen(0);
+  const server = app.listen(PORT);
   await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+  const base = `http://127.0.0.1:${PORT}/api/v1`;
 
   const call = async (method, url, { token, body } = {}) => {
     const res = await fetch(base + url, {
@@ -926,11 +936,27 @@ async function main() {
   });
   check('the reply is accepted', replied.status === 200 && Boolean(replied.json.data?.myReceipt?.repliedAt));
 
+  const firstRepliedAt = replied.json.data.myReceipt.repliedAt;
+
   const replyTwice = await call('POST', `/me/inbox/${warningId}/reply`, {
-    token: tokens.guard, body: { reply: 'مرة ثانية' },
+    token: tokens.guard, body: { reply: 'وهذي صورة الزحمة' },
   });
-  check('he cannot answer the same warning twice',
-    replyTwice.status === 409 && replyTwice.json.code === 'ALREADY_REPLIED');
+  check('he may write again — a warning is a conversation, not one answer',
+    replyTwice.status === 200, `${replyTwice.status} ${replyTwice.json.code || ''}`);
+  check('both his lines are in the thread',
+    replyTwice.json.data?.thread?.length === 2,
+    JSON.stringify(replyTwice.json.data?.thread));
+  check('and they are marked as his',
+    replyTwice.json.data.thread.every((t) => t.mine === true && t.name));
+  check('but "he answered the warning" still means the first line',
+    replyTwice.json.data.myReceipt.repliedAt === firstRepliedAt
+    && replyTwice.json.data.myReceipt.reply === 'آسف، كان في زحمة. ملتزم من بكرة.',
+    JSON.stringify(replyTwice.json.data.myReceipt));
+
+  const empty = await call('POST', `/me/inbox/${warningId}/reply`, {
+    token: tokens.guard, body: { reply: '   ' },
+  });
+  check('an empty reply is refused', empty.status >= 400, `${empty.status} ${empty.json.code}`);
 
   const afterReply = await call('GET', `/messages/${warningId}`, { token: tokens.hr });
   check('the sender sees the answer come back', afterReply.json.data?.stats?.replied === 1);
@@ -1850,6 +1876,315 @@ async function main() {
     });
     check('trying to store the old name is refused',
       saveOld.status === 422 || saveOld.status === 400, `${saveOld.status} ${saveOld.json.code}`);
+  }
+
+  /* ================= THE SECOND ROUND OF MOBILE ASKS =================
+   * Sizes on safety gear, hired men on the same order, a real conversation
+   * on a message, a notification that can be opened, and a build that can
+   * be identified from outside.
+   */
+
+  section('safety gear has a size, and the size is what gets handed over');
+  {
+    const cat = await call('GET', '/me/safety/catalog', { token: tokens.engineer });
+    const boots = cat.json.data.items.find((i) => i.name === 'حذاء سلامة');
+    const mask = cat.json.data.items.find((i) => i.name === 'كمامة');
+
+    check('the catalogue says which items have a size or a kind, and what they are',
+      boots?.variantLabel === 'المقاس' && boots.variantOptions.includes('42'),
+      JSON.stringify({ label: boots?.variantLabel, options: boots?.variantOptions }));
+    check('and says nothing for an item that has neither',
+      mask?.variantLabel === null && mask.variantOptions.length === 0,
+      JSON.stringify({ label: mask?.variantLabel, options: mask?.variantOptions }));
+
+    const mates = (await call('GET', '/me/team', { token: tokens.engineer })).json.data.items;
+
+    /* the three ways a size reaches the server, all landing in the same place */
+    const byVariants = await call('POST', '/me/requests/safety', {
+      token: tokens.engineer,
+      body: {
+        items: [{
+          userId: mates[0]._id,
+          itemIds: [boots.id],
+          variants: [{ itemId: boots.id, item: 'حذاء سلامة', value: '43' }],
+        }],
+      },
+    });
+    check('a size sent in `variants` is kept on the row',
+      byVariants.status === 201
+      && byVariants.json.data.request.payload.rows[0].variant === '43',
+      JSON.stringify(byVariants.json.data?.request?.payload?.rows?.[0] || byVariants.json));
+
+    const byName = await call('POST', '/me/requests/safety', {
+      token: tokens.engineer,
+      body: { items: [{ userId: mates[1]._id, items: ['حذاء سلامة 44'] }] },
+    });
+    check('a size on the end of the name is understood, not rejected as unknown',
+      byName.status === 201 && byName.json.data.request.payload.rows[0].variant === '44',
+      JSON.stringify(byName.json.data?.request?.payload?.rows?.[0] || byName.json));
+    check('and the item behind it is still the one line on the shelf',
+      byName.json.data.request.payload.rows[0].itemName === 'حذاء سلامة');
+
+    check('the line the storekeeper reads carries the size',
+      /حذاء سلامة \(44\)/.test(byName.json.data.request.summary || ''),
+      byName.json.data?.request?.summary);
+
+    const silly = await call('POST', '/me/requests/safety', {
+      token: tokens.engineer,
+      body: { items: [{ userId: mates[0]._id, items: ['حذاء سلامة'], variants: [{ item: 'حذاء سلامة', value: '58' }] }] },
+    });
+    check('a size nobody stocks is refused, naming the ones that exist',
+      silly.status === 400 && silly.json.code === 'BAD_VARIANT', silly.json.message);
+
+    const plain = await call('POST', '/me/requests/safety', {
+      token: tokens.engineer,
+      body: { items: [{ userId: mates[0]._id, items: ['كمامة'] }] },
+    });
+    check('an item with no size still works with nothing sent',
+      plain.status === 201 && plain.json.data.request.payload.rows[0].variant === null);
+
+    /* and the size survives the signature, onto the issue row */
+    const toSign = byVariants.json.data.request;
+    let signed = null;
+    for (let guard = 0; guard < 6; guard += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const fresh = (await call('GET', `/requests/${toSign._id}`, { token: tokens.owner }))
+        .json.data.request;
+      if (fresh.status !== 'pending') break;
+      let moved = false;
+      for (const role of ['engineer', 'pm', 'hr', 'finance', 'owner']) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await call('POST', `/requests/${toSign._id}/approve`, {
+          token: tokens[role], body: { note: 'موافق' },
+        });
+        if (res.status < 400) { moved = true; if (res.json.data?.finished) signed = res.json.data; break; }
+      }
+      if (!moved) break;
+    }
+    check('the order can be signed through', Boolean(signed), JSON.stringify(signed));
+    if (signed) {
+      const SafetyIssue = req('src/models/SafetyIssue');
+      const issue = await SafetyIssue.findOne({ itemName: 'حذاء سلامة', variant: '43' }).lean();
+      check('the size is frozen onto the hand-over, which is the proof he got it',
+        Boolean(issue), JSON.stringify(issue && { item: issue.itemName, variant: issue.variant }));
+    }
+  }
+
+  section('a hired man can be on the same safety order as the staff');
+  {
+    const site = (await call('GET', '/me/projects', { token: tokens.engineer })).json.data.projects[0];
+    const siteId = site.id || site._id;
+    const rentals = (await call('GET', `/me/rentals?projectId=${siteId}`, { token: tokens.engineer }))
+      .json.data.items;
+    const mates = (await call('GET', '/me/team', { token: tokens.engineer })).json.data.items;
+
+    if (rentals.length) {
+      /* the app sends him under `userId` with `rental: true`, because the list
+         he came from calls the field `id` just like the staff list does */
+      const mixed = await call('POST', '/me/requests/safety', {
+        token: tokens.engineer,
+        body: {
+          projectId: siteId,
+          items: [
+            { userId: mates[0]._id, items: ['قفازات عمل'] },
+            { userId: rentals[0].id, rental: true, items: ['خوذة'], variants: [{ item: 'خوذة', value: 'عامل' }] },
+          ],
+        },
+      });
+      check('one order can carry a staff man and a hired man together',
+        mixed.status === 201, JSON.stringify(mixed.json).slice(0, 200));
+
+      const rows = mixed.json.data?.request?.payload?.rows || [];
+      const hired = rows.find((r) => r.rental);
+      check('the hired man is stored as a worker, not as an employee',
+        Boolean(hired?.workerId) && !hired?.userId, JSON.stringify(hired));
+      check('and he is named on the row', hired?.name === rentals[0].name, hired?.name);
+      check('his kind of helmet came through too', hired?.variant === 'عامل', hired?.variant);
+
+      /* and without the flag, an id that is a hired man is still found */
+      const noFlag = await call('POST', '/me/requests/safety', {
+        token: tokens.engineer,
+        body: { items: [{ userId: rentals[0].id, items: ['كمامة'] }] },
+      });
+      check('an id that belongs to a hired man is tried against them before refusing',
+        noFlag.status === 201 && noFlag.json.data.request.payload.rows[0].rental === true,
+        JSON.stringify(noFlag.json).slice(0, 160));
+
+      const ghost = await call('POST', '/me/requests/safety', {
+        token: tokens.engineer,
+        body: { items: [{ userId: '6b10afcb862b6098e1100000', items: ['كمامة'] }] },
+      });
+      check('and an id that is nobody is still refused',
+        ghost.status === 400 && ghost.json.code === 'PERSON_NOT_FOUND', ghost.json.code);
+    }
+  }
+
+  section('a message is a conversation, both ways');
+  {
+    /* the letter he sends up, and HR writing back, and him again */
+    const letter = await call('POST', '/me/inbox', {
+      token: liveTok, body: { subject: 'طلب خطاب تعريف', body: 'أرجو إصدار خطاب تعريف بالراتب.' },
+    });
+    check('the letter goes up', letter.status === 201, JSON.stringify(letter.json).slice(0, 160));
+
+    const Message = req('src/models/Message');
+    const sent = await Message.findOne({ code: letter.json.data.message.code }).lean();
+    const letterId = String(sent._id);
+
+    /* HR has it in their inbox and answers */
+    const hrReply = await call('POST', `/me/inbox/${letterId}/reply`, {
+      token: tokens.hr, body: { reply: 'تم استلام طلبك، سيصدر غدًا.' },
+    });
+    check('HR can answer a letter sent to the administration',
+      hrReply.status === 200, JSON.stringify(hrReply.json).slice(0, 200));
+
+    /* he writes back on something HE sent — the route that did not exist */
+    const back = await call('POST', `/me/messages/${letterId}/reply`, {
+      token: liveTok, body: { reply: 'شكرًا لكم، وهل يمكن أن يكون باللغة الإنجليزية؟' },
+    });
+    check('and he can write back on his own message',
+      back.status === 200, JSON.stringify(back.json).slice(0, 200));
+
+    const hrAgain = await call('POST', `/me/inbox/${letterId}/reply`, {
+      token: tokens.hr, body: { reply: 'نعم، بالإنجليزية.' },
+    });
+    check('HR can answer again — nothing is "once only" any more', hrAgain.status === 200);
+
+    /* what each side sees */
+    const his = await call('GET', '/me/messages', { token: liveTok });
+    const row = his.json.data.items.find((m) => String(m._id) === letterId);
+    check('his «رسائلي» tab carries the whole conversation',
+      row?.thread?.length === 3, JSON.stringify(row?.thread));
+    check('in the order it was said',
+      row.thread.map((t) => t.reply).join('|')
+      === 'تم استلام طلبك، سيصدر غدًا.|شكرًا لكم، وهل يمكن أن يكون باللغة الإنجليزية؟|نعم، بالإنجليزية.',
+      row.thread.map((t) => t.reply).join(' | '));
+    check('with his own line marked as his, and theirs not',
+      row.thread[1].mine === true && row.thread[0].mine === false,
+      JSON.stringify(row.thread.map((t) => t.mine)));
+    check('and every line says who said it',
+      row.thread.every((t) => Boolean(t.name) && Boolean(t.at)),
+      JSON.stringify(row.thread.map((t) => t.name)));
+
+    const theirs = await call('GET', `/me/inbox/${letterId}`, { token: tokens.hr });
+    check('HR sees the same conversation from the other side',
+      theirs.json.data?.thread?.length === 3);
+    check('and the sides are swapped for them',
+      theirs.json.data.thread[0].mine === true && theirs.json.data.thread[1].mine === false,
+      JSON.stringify(theirs.json.data.thread.map((t) => t.mine)));
+
+    const listed = await call('GET', '/me/inbox', { token: tokens.hr });
+    const inboxRow = listed.json.data.items.find((m) => String(m._id) === letterId);
+    check('the inbox list shows a preview, not the whole conversation',
+      inboxRow?.thread?.count === 3 && inboxRow.thread.lastReply === 'نعم، بالإنجليزية.'
+      && inboxRow.thread.reply === undefined,
+      JSON.stringify(inboxRow?.thread));
+
+    /* a warning still goes to each man privately */
+    const twoMen = (await req('src/models/User')
+      .find({ role: 'employee', status: 'active' }).select('_id').lean())
+      .map((u) => String(u._id))
+      .filter((id) => id !== String(liveMan._id))
+      .slice(0, 1);
+
+    const warned = await call('POST', '/messages', {
+      token: tokens.hr,
+      body: {
+        type: 'warning', subject: 'التزام بوقت الدوام',
+        body: 'يرجى الالتزام بوقت الحضور.',
+        target: 'users', to: [String(liveMan._id), ...twoMen],
+        needReply: true,
+      },
+    });
+    check('a warning can go to two men at once', warned.status === 201,
+      JSON.stringify(warned.json).slice(0, 200));
+    if (warned.status === 201) {
+      const wid = warned.json.data.message._id || warned.json.data.message.id;
+      await call('POST', `/me/inbox/${wid}/reply`, { token: liveTok, body: { reply: 'عذرًا، لن يتكرر.' } });
+
+      const otherMan = await req('src/models/User').findById(twoMen[0]).lean();
+      const otherTok = (await call('POST', '/auth/login', {
+        body: { identifier: otherMan.accountNumber, password: PW },
+      })).json.data?.token;
+      const other = await call('GET', `/me/inbox/${wid}`, { token: otherTok });
+      check('one man answering a warning is not shown to the others',
+        (other.json.data?.thread || []).length === 0,
+        JSON.stringify(other.json.data?.thread));
+    }
+
+    /* and a man who was not written to cannot join in */
+    const stranger = await call('POST', `/me/messages/${letterId}/reply`, {
+      token: tokens.engineer, body: { reply: 'وأنا كذلك' },
+    });
+    check('somebody else cannot write on a message he did not send',
+      stranger.status === 404, `${stranger.status} ${stranger.json.code}`);
+  }
+
+  section('a notification can be opened');
+  {
+    const notifs = await call('GET', '/me/notifications', { token: tokens.hr });
+    const onMessage = notifs.json.data.items.find((n) => n.entity === 'Message');
+    check('a message notification carries the id the app opens',
+      Boolean(onMessage?.data?.messageId), JSON.stringify(onMessage?.data));
+    check('and it is the id of the message it points at',
+      onMessage.data.messageId === String(onMessage.entityId));
+    check('every notification carries a data block, whatever it is about',
+      notifs.json.data.items.every((n) => n.data && typeof n.data === 'object'),
+      JSON.stringify(notifs.json.data.items.find((n) => !n.data)));
+
+    const onRequest = notifs.json.data.items.find((n) => n.entity === 'Request');
+    if (onRequest) {
+      check('a request notification carries a requestId the same way',
+        onRequest.data.requestId === String(onRequest.entityId), JSON.stringify(onRequest.data));
+    }
+  }
+
+  section('what build is this, and will attachments work');
+  {
+    const health = await call('GET', '/health');
+    check('the health check needs no token', health.status === 200);
+    check('it names the build', Boolean(health.json.data?.version) && Boolean(health.json.data?.startedAt),
+      JSON.stringify({ v: health.json.data?.version, at: health.json.data?.startedAt }));
+    check('it says how files are stored, which is the question nobody could answer',
+      ['local', 'bunny'].includes(health.json.data?.storage?.driver),
+      JSON.stringify(health.json.data?.storage));
+    check('and whether PUBLIC_URL is set, because urls are wrong without it',
+      health.json.data.storage.publicUrlSet === true,
+      String(health.json.data?.storage?.publicUrlSet));
+    check('it counts the routes this build serves',
+      health.json.data?.routes?.total > 150, String(health.json.data?.routes?.total));
+
+    const probe = await call('GET', '/health?has=POST /me/messages/:id/reply');
+    check('one call answers "is this route deployed?"',
+      probe.json.data?.has?.served === true, JSON.stringify(probe.json.data?.has));
+
+    const absent = await call('GET', '/health?has=POST /me/teleport');
+    check('and says no when it is not',
+      absent.json.data.has.served === false, JSON.stringify(absent.json.data?.has));
+
+    const list = await call('GET', '/health/routes', { token: tokens.hr });
+    check('the whole list can be read with a token, to diff against the collection',
+      list.status === 200 && list.json.data.routes.includes('POST /me/requests/safety'),
+      String(list.json.data?.routes?.length));
+    check('but not without one', (await call('GET', '/health/routes')).status === 401);
+  }
+
+  section('nothing reaches for Bunny when there is no Bunny');
+  {
+    /* the dashboard avatar was the last thing that did, and it answered 503 */
+    const storage = req('src/utils/storage');
+    check('the storage layer knows it is running on local files',
+      storage.usingBunny() === false);
+
+    const saved = await storage.saveImage(JPEG, 'smoke-avatars');
+    check('an image is written and given a url', Boolean(saved?.url) && Boolean(saved?.key),
+      JSON.stringify(saved));
+    check('the url serves it', (await fetch(saved.url)).ok);
+
+    storage.remove(saved.key);
+    check('and removing it takes the file away', (await fetch(saved.url)).status === 404);
+    check('removing something that is already gone is not an error',
+      (() => { storage.remove(saved.key); storage.remove(null); return true; })());
   }
 
   /* ================= SIGNING THE SEEDED REQUESTS THROUGH =================

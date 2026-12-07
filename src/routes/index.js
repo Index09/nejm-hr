@@ -1,5 +1,12 @@
 const router = require('express').Router();
+const pkg = require('../../package.json');
+const env = require('../config/env');
+const storage = require('../utils/storage');
+const routeTable = require('../utils/routeTable');
+const { authenticate } = require('../middlewares/auth');
 const { PAGE_SIZE } = require('../config/constants');
+
+const STARTED_AT = new Date().toISOString();
 
 /* ------------------------------------------------------------------
  * Every route file is mounted here under /api/v1.
@@ -9,12 +16,48 @@ const { PAGE_SIZE } = require('../config/constants');
  *  everything else dashboard resources, guarded by the rules table
  * ------------------------------------------------------------------ */
 
-router.get('/health', (_req, res) =>
-  res.json({
-    success: true,
-    message: 'Najm HR API is running',
-    data: { time: new Date().toISOString(), pageSize: PAGE_SIZE },
-  })
+/**
+ * GET /health — public, and the one call that says what this build is.
+ *
+ * It answers the two things nobody could check from outside: whether the
+ * routes they are coding against are actually deployed, and whether file
+ * storage will work. `?has=POST /me/messages/:id/reply` asks about one route
+ * directly. `GET /health/routes` lists them all, with a token.
+ */
+router.get('/health', (req, res) => {
+  const table = routeTable.table();
+  const data = {
+    name: pkg.name,
+    version: pkg.version,
+    time: new Date().toISOString(),
+    startedAt: STARTED_AT,
+    uptimeSeconds: Math.round(process.uptime()),
+    pageSize: PAGE_SIZE,
+    env: env.nodeEnv,
+    storage: {
+      driver: storage.usingBunny() ? 'bunny' : 'local',
+      /* false means every attachment url will come back pointing at
+         localhost — PUBLIC_URL has to be set on a deployed server */
+      publicUrlSet: Boolean(process.env.PUBLIC_URL),
+      publicUrl: env.publicUrl,
+      maxBytes: storage.MAX_BYTES,
+      accepts: storage.FILE_TYPES,
+    },
+    routes: { total: table.total, groups: table.groups },
+  };
+
+  if (req.query.has) {
+    const [method, ...rest] = String(req.query.has).trim().split(/\s+/);
+    const wanted = rest.join(' ');
+    data.has = { route: `${method.toUpperCase()} ${wanted}`, served: routeTable.has(method, wanted) };
+  }
+
+  return res.json({ success: true, message: 'Najm HR API is running', data });
+});
+
+/** GET /health/routes — the whole list, for comparing a deployment against the collection. */
+router.get('/health/routes', authenticate, (_req, res) =>
+  res.json({ success: true, message: 'OK', data: routeTable.table() })
 );
 
 router.use('/auth', require('./auth.routes'));

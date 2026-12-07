@@ -3,11 +3,11 @@ const Role = require('../models/Role');
 const Project = require('../models/Project');
 const Shift = require('../models/Shift');
 const ApiError = require('../utils/ApiError');
+const storage = require('../utils/storage');
 const asyncHandler = require('../utils/asyncHandler');
 const { ok, created, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const { nextCode } = require('../utils/code');
-const bunny = require('../utils/bunny');
 const emailUtil = require('../utils/email');
 const audit = require('../utils/audit');
 const env = require('../config/env');
@@ -350,8 +350,9 @@ exports.uploadAvatar = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
 
-  const uploaded = await bunny.uploadFile(req.file, 'avatars', bunny.IMAGE_TYPES);
-  if (user.avatar?.key) bunny.remove(user.avatar.key);
+  // through the storage layer, so this works with or without a Bunny account
+  const uploaded = await storage.saveUpload(req.file, 'avatars');
+  storage.remove(user.avatar?.key);
 
   user.avatar = { key: uploaded.key, url: uploaded.url };
   await user.save();

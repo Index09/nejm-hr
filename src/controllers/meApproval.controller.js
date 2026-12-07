@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Request = require('../models/Request');
 const User = require('../models/User');
 const Message = require('../models/Message');
@@ -8,6 +9,8 @@ const { ok, created, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const approval = require('../utils/approval');
 const storage = require('../utils/storage');
+const thread = require('../utils/thread');
+const notify = require('../utils/notify');
 const audit = require('../utils/audit');
 const { nextCode } = require('../utils/code');
 const {
@@ -16,6 +19,7 @@ const {
   MESSAGE_TARGET,
   ROLES,
   USER_STATUS,
+  NOTIFICATION_TYPE,
 } = require('../config/constants');
 
 const POPULATE = [
@@ -202,6 +206,10 @@ exports.composeMessage = asyncHandler(async (req, res) => {
 /**
  * GET /me/messages — the "رسائلي" tab: what I sent, and who answered.
  * Also served by `GET /me/inbox?box=sent`.
+ *
+ * A message he sent carries one conversation per person it went to, so the
+ * tab can open any of them. `thread` on the row is the flat list the app
+ * draws when there is only one — the usual case for a letter upward.
  */
 exports.sentMessages = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
@@ -212,21 +220,77 @@ exports.sentMessages = asyncHandler(async (req, res) => {
     populate: { path: 'receipts.user', select: 'code name jobTitle' },
   });
 
-  result.items = result.items.map((m) => ({
-    ...m,
-    stats: {
-      sent: m.receipts.length,
-      read: m.receipts.filter((r) => r.readAt).length,
-      replied: m.receipts.filter((r) => r.repliedAt).length,
-    },
-    replies: m.receipts
-      .filter((r) => r.reply)
-      .map((r) => ({
-        by: r.user?.name || null,
-        reply: r.reply,
-        at: r.repliedAt,
-      })),
-  }));
+  result.items = result.items.map((m) => {
+    const conversations = m.receipts.map((r) => ({
+      userId: r.user?._id || r.user,
+      name: r.user?.name || null,
+      jobTitle: r.user?.jobTitle || null,
+      readAt: r.readAt || null,
+      thread: thread.render(r, req.account._id),
+    }));
+
+    return {
+      ...m,
+      stats: {
+        sent: m.receipts.length,
+        read: m.receipts.filter((r) => r.readAt).length,
+        replied: m.receipts.filter((r) => r.repliedAt).length,
+      },
+      /* the older shape, kept so nothing already shipped breaks */
+      replies: m.receipts
+        .filter((r) => r.reply)
+        .map((r) => ({ by: r.user?.name || null, reply: r.reply, at: r.repliedAt })),
+      conversations,
+      /* every line in order — what a letter to the administration needs,
+         with anything he said to all of them folded back to one line */
+      thread: thread.flatten(m.receipts, req.account._id),
+    };
+  });
 
   return paginated(res, result, 'OK', { box: 'sent' });
+});
+
+/**
+ * POST /me/messages/:id/reply — body: { reply, to? }
+ *
+ * The other half of the conversation: writing back on something he sent.
+ * `to` names one recipient; left out, the line goes to everyone the message
+ * went to, which is what he meant by sending it to them in the first place.
+ */
+exports.replyOnSent = asyncHandler(async (req, res) => {
+  const text = String(req.body.reply || req.body.body || '').trim();
+  if (!text) throw ApiError.badRequest('نص الرد مطلوب', 'REPLY_REQUIRED');
+
+  const message = await Message.findOne({ _id: req.params.id, from: req.account._id });
+  if (!message) throw ApiError.notFound('الرسالة غير موجودة', 'MESSAGE_NOT_FOUND');
+
+  const targets = req.body.to
+    ? message.receipts.filter((r) => String(r.user) === String(req.body.to))
+    : message.receipts;
+  if (!targets.length) throw ApiError.badRequest('المستلم غير موجود في هذه الرسالة', 'BAD_RECIPIENT');
+
+  /* one line, written into each conversation it was addressed to */
+  const lineId = new mongoose.Types.ObjectId().toString();
+  for (const receipt of targets) thread.append(receipt, req.account, text, lineId);
+  await message.save();
+
+  await notify.pushMany(targets.map((r) => r.user), {
+    type: NOTIFICATION_TYPE.MESSAGE,
+    title: `رد على ${message.subject}`,
+    body: `${req.account.name}: ${text.slice(0, 100)}`,
+    entity: 'Message',
+    entityId: message._id,
+    entityCode: message.code,
+    data: { messageId: String(message._id), code: message.code },
+  });
+
+  await message.populate({ path: 'receipts.user', select: 'code name jobTitle' });
+  return ok(
+    res,
+    {
+      sentTo: targets.length,
+      thread: thread.flatten(message.receipts, req.account._id),
+    },
+    'تم إرسال الرد'
+  );
 });

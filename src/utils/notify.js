@@ -8,7 +8,7 @@ const Notification = require('../models/Notification');
  */
 
 /** One notification for one user. */
-async function push(userId, { type, title, body, entity, entityId, entityCode }) {
+async function push(userId, { type, title, body, entity, entityId, entityCode, data }) {
   if (!userId) return null;
   try {
     return await Notification.create({
@@ -19,6 +19,7 @@ async function push(userId, { type, title, body, entity, entityId, entityCode })
       entity,
       entityId,
       entityCode,
+      data,
     });
   } catch (err) {
     console.error('[notify] failed:', err.message);
