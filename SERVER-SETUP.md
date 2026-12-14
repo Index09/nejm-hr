@@ -247,6 +247,68 @@ docker run --rm -v hr_uploads:/src -v /root/backups:/out alpine \
   tar czf /out/uploads-$(date +%F).tgz -C /src .
 ```
 
+## Reaching the database from your own machine
+
+### The tunnel — nothing to open, nothing to maintain
+
+```bash
+ssh -L 27018:127.0.0.1:27018 root@YOUR.SERVER.IP
+```
+
+Leave that running and point Compass at **127.0.0.1:27018**, not the
+server's address. ssh carries it across; Mongo sees a local connection.
+
+### Opening the port instead
+
+If you would rather connect straight to the server's IP, two things have
+to change together. Doing the first without the second puts an
+unauthenticated-looking MongoDB on the public internet, and scanners find
+those within hours — the usual outcome is every collection replaced by a
+ransom note.
+
+**1. Publish it:**
+
+```bash
+cd ~/hr
+sed -i "s|^MONGO_BIND=.*|MONGO_BIND=0.0.0.0|" .env
+docker compose up -d mongo
+docker compose ps        # should now read 0.0.0.0:27018->27017
+```
+
+**2. Let only your own address in.** ufw cannot do this — docker's rules
+run before it, so a ufw DENY changes nothing while the port stays open.
+The rule has to go in docker's own chain:
+
+```bash
+MY_IP=203.0.113.9          # your actual address — check at whatismyip
+iptables -I DOCKER-USER -p tcp --dport 27017 ! -s "$MY_IP" -j DROP
+apt-get install -y iptables-persistent      # keeps it across reboots
+netfilter-persistent save
+```
+
+Check it from somewhere else — a phone off wifi will do — that
+`YOUR.SERVER.IP:27018` does not answer.
+
+Then this string works from your machine:
+
+```
+mongodb://najm_app:<password>@YOUR.SERVER.IP:27018/najm_hr?authSource=najm_hr
+```
+
+Note the port is **27018** here, not 27017.
+
+**If your home address is dynamic** — most are — that rule stops working
+the moment your ISP changes it, and you will be locked out until you ssh
+in and update it. That is the practical reason to prefer the tunnel: it
+works from anywhere, needs no rule, and leaves nothing exposed.
+
+To undo it all:
+
+```bash
+cd ~/hr && sed -i "s|^MONGO_BIND=.*|MONGO_BIND=127.0.0.1|" .env && docker compose up -d mongo
+iptables -D DOCKER-USER -p tcp --dport 27017 ! -s "$MY_IP" -j DROP && netfilter-persistent save
+```
+
 ## If you want the old data after all
 
 Nothing here prevents it later — the old server still has everything.

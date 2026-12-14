@@ -23,7 +23,8 @@
     "docker:reload": "docker compose exec api pm2 reload najm-hr-api",
     "docker:seed": "docker compose run --rm seed",
     "docker:mongo": "docker compose exec mongo mongosh -u \"$MONGO_ROOT_USERNAME\" -p --authenticationDatabase admin",
-    "migrate:audit-retention": "node scripts/set-audit-retention.js"
+    "migrate:audit-retention": "node scripts/set-audit-retention.js",
+    "conn": "bash scripts/connection-string.sh"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
