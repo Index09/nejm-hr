@@ -26,11 +26,15 @@ docker compose version
 ## 2. Firewall
 
 ```bash
-ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
+ufw allow OpenSSH && ufw --force enable
 ```
 
-7000 and 27018 stay closed — nginx reaches the API over loopback and
-Mongo is bound to 127.0.0.1. For the database from your laptop:
+**Nothing else is opened.** The Cloudflare tunnel dials *out* to
+Cloudflare and traffic comes back down that connection, so 80 and 443
+never need to be reachable from the internet — the box has no open web
+port to find. nginx, the API and Mongo all stay on loopback.
+
+For the database from your laptop:
 `ssh -L 27018:127.0.0.1:27018 root@NEW.IP`
 
 ## 3. Code
@@ -76,14 +80,17 @@ grep '^DEFAULT_PASSWORD' .env        # write this down — you sign in with it
 Do it **before** step 6. After the seeder has run, the password is
 already hashed into the rows and changing this line does nothing.
 
-## 5. nginx + certificate
+## 5. nginx (loopback only)
 
 ```bash
-apt-get install -y nginx certbot python3-certbot-nginx
+apt-get install -y nginx
 
 cat > /etc/nginx/sites-available/najm <<'EOF'
 server {
-    listen 80;
+    # 127.0.0.1 ONLY — the tunnel reaches it from this same machine, so
+    # there is nothing to gain by listening on the public interface and
+    # a port to be scanned if you do.
+    listen 127.0.0.1:8080;
     server_name negm.cusmohub.store;
 
     # default is 1m — attachments and base64 selfies would 413
@@ -95,9 +102,10 @@ server {
         proxy_pass http://127.0.0.1:7000;
         proxy_http_version 1.1;
         proxy_set_header Host              $host;
-        proxy_set_header X-Real-IP         $remote_addr;
+        # behind the tunnel the caller's address arrives in this header
+        proxy_set_header X-Real-IP         $http_cf_connecting_ip;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 60s;
     }
 }
@@ -108,11 +116,64 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
 ```
 
-Point the DNS for `negm.cusmohub.store` at this server, wait for it to
-resolve, then:
+No certbot. Cloudflare terminates TLS at its edge, so there is no
+certificate on this box to obtain or renew.
+
+## 5b. The tunnel
 
 ```bash
-certbot --nginx -d negm.cusmohub.store
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+  -o /usr/share/keyrings/cloudflare-main.gpg
+echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main" \
+  > /etc/apt/sources.list.d/cloudflared.list
+apt-get update && apt-get install -y cloudflared
+
+cloudflared tunnel login          # opens a URL — authorise the domain
+cloudflared tunnel create najm-hr
+cloudflared tunnel list           # note the tunnel's UUID
+```
+
+```bash
+mkdir -p /etc/cloudflared
+cat > /etc/cloudflared/config.yml <<'EOF'
+tunnel: najm-hr
+credentials-file: /root/.cloudflared/TUNNEL-UUID.json
+
+ingress:
+  - hostname: negm.cusmohub.store
+    service: http://127.0.0.1:8080
+    originRequest:
+      # UNDER nginx's 60s, which is under node's 65s. Each hop must be
+      # less patient than the one behind it, or the outer one reuses a
+      # socket as the inner one closes it — 502s nobody can reproduce.
+      keepAliveTimeout: 30s
+      connectTimeout: 30s
+  - service: http_status:404
+EOF
+```
+
+Put the real UUID in `credentials-file`, then route the hostname and
+run it as a service:
+
+```bash
+cloudflared tunnel route dns najm-hr negm.cusmohub.store
+cloudflared service install
+systemctl enable --now cloudflared
+systemctl status cloudflared --no-pager
+```
+
+In the Cloudflare dashboard the DNS record for `negm.cusmohub.store`
+should now be a proxied CNAME to `<uuid>.cfargotunnel.com`, created for
+you by that `route dns` command.
+
+### One setting to change in .env
+
+Two proxies now sit in front of the API — cloudflared and nginx — so it
+has to skip two hops to find the real caller, not one:
+
+```bash
+cd /opt/hr
+sed -i "s|^TRUST_PROXY=.*|TRUST_PROXY=2|" .env
 ```
 
 ## 6. Start it
