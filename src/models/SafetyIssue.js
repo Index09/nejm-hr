@@ -13,6 +13,8 @@ const safetyIssueSchema = new Schema(
 
     item: { type: Schema.Types.ObjectId, ref: 'SafetyItem', required: true, index: true },
     itemName: String,
+    /** The size or kind actually handed over — '42', 'مهندس'. */
+    variant: String,
     quantity: { type: Number, default: 1, min: 1 },
 
     issuedKey: { type: String, required: true },     // YYYY-MM-DD

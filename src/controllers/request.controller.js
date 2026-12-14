@@ -1,6 +1,8 @@
+const User = require('../models/User');
 const Request = require('../models/Request');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { term, rx } = require('../utils/search');
 const { ok, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const approval = require('../utils/approval');
@@ -14,14 +16,39 @@ const POPULATE = [
   { path: 'steps.approver', select: 'code name nameEn role' },
 ];
 
-function buildFilter(query) {
+/**
+ * The list filter. Async because searching by a person's NAME cannot be
+ * done against this collection alone: a request stores who asked as an
+ * id, so the names are resolved to ids first and the request query is
+ * then an ordinary `$in`.
+ *
+ * That is one extra query on a search, and worth it — "find Khalid's
+ * leave" is the question people actually have, and searching a code
+ * like LV-2026-0001 answers it only for whoever already knows it.
+ */
+async function buildFilter(query) {
   const filter = {};
   if (query.type) filter.type = { $in: String(query.type).split(',') };
   if (query.status) filter.status = { $in: String(query.status).split(',') };
   if (query.requester) filter.requester = query.requester;
   if (query.subject) filter.subjects = query.subject;
   if (query.project) filter.project = query.project;
-  if (query.search) filter.code = new RegExp(String(query.search).trim(), 'i');
+
+  const text = term(query);
+  if (text) {
+    const matcher = rx(text);
+    const people = await User.find({ $or: [{ name: matcher }, { nameEn: matcher }, { code: matcher }] })
+      .select('_id')
+      .lean();
+    const ids = people.map((p) => p._id);
+
+    filter.$or = [
+      { code: matcher },
+      { title: matcher },
+      { summary: matcher },
+      ...(ids.length ? [{ requester: { $in: ids } }, { subjects: { $in: ids } }] : []),
+    ];
+  }
   return filter;
 }
 
@@ -29,7 +56,7 @@ function buildFilter(query) {
 exports.list = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
 
-  const result = await paginateQuery(Request, buildFilter(req.query), {
+  const result = await paginateQuery(Request, await buildFilter(req.query), {
     page,
     sort: { createdAt: -1 },
     populate: POPULATE,

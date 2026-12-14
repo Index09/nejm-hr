@@ -20,7 +20,7 @@ Backend: **Node.js + Express + MongoDB + Mongoose**, stateless **JWT** API servi
 | 7 — HR records & communication | **done** |
 | 8 — Payroll core | **done** |
 
-Every phase is covered by `npm run smoke` — 343 end-to-end checks against an
+Every phase is covered by `npm run smoke` — 395 end-to-end checks against an
 in-memory MongoDB, no local database needed.
 
 

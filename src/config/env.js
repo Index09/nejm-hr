@@ -8,6 +8,18 @@ const env = {
 
   mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/najm_hr',
 
+  /* Sockets to Mongo, per worker — config/db.js says why this is not the
+     driver's default of 100. */
+  mongo: {
+    maxPoolSize: Number(process.env.MONGO_MAX_POOL || 20),
+    minPoolSize: Number(process.env.MONGO_MIN_POOL || 2),
+  },
+
+  /* Behind nginx or a load balancer, so req.ip is the caller rather than
+     the proxy. Off unless set: trusting the header with nothing in front
+     would let a caller choose their own address. */
+  trustProxy: process.env.TRUST_PROXY || null,
+
   /* How this server is reached from outside — used to build the url of an
      uploaded file while BunnyCDN is not configured. */
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 5000}`)
@@ -38,6 +50,11 @@ const env = {
   },
 
   defaultPassword: process.env.DEFAULT_PASSWORD || 'najm2026',
+
+  /* How long the audit trail is kept, in days. MongoDB expires the rows
+     itself — see models/AuditLog.js. 0 keeps them for ever. Two years by
+     default; shortening it destroys history that cannot be rebuilt. */
+  auditRetentionDays: Number(process.env.AUDIT_RETENTION_DAYS ?? 730),
 };
 
 module.exports = env;

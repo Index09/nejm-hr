@@ -89,6 +89,7 @@ const payrollSchema = new Schema(
       absenceMode: { type: String, enum: Object.values(ABSENCE_MODE) },
       monthlyGraceMinutes: Number,
       workdayMinutes: Number,
+      latePerMinute: Number,
       quarterThresholdMinutes: Number,
       decisionMode: { type: String, enum: Object.values(DECISION_MODE) },
     },
@@ -106,6 +107,20 @@ const payrollSchema = new Schema(
     generatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     approvedAt: Date,
+
+    /**
+     * The approval chain's signature, when the run went round one.
+     *
+     * Deliberately NOT `approvedBy`/`approvedAt`: those mean the run was
+     * settled and locked on the payroll screen, which is what actually
+     * pays people. This only means the signatures are in. Keeping them
+     * apart is what stops a signed-off run being read as a paid one.
+     */
+    signedOff: {
+      at: Date,
+      request: { type: Schema.Types.ObjectId, ref: 'Request' },
+    },
+
     note: String,
   },
   { timestamps: true, versionKey: false, toJSON: { virtuals: true }, toObject: { virtuals: true } }

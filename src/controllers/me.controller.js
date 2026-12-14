@@ -14,10 +14,11 @@ const { ok, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const engine = require('../utils/attendanceEngine');
 const time = require('../utils/time');
+const payrollRules = require('../utils/payroll');
 const geo = require('../utils/geo');
-const bunny = require('../utils/bunny');
 const storage = require('../utils/storage');
 const notify = require('../utils/notify');
+const thread = require('../utils/thread');
 const audit = require('../utils/audit');
 const {
   ATTENDANCE_STATUS,
@@ -220,10 +221,17 @@ async function doPunch(req, res, movement) {
     source: ATTENDANCE_SOURCE.APP,
     photo,
     deviceId: req.body.deviceId,
+    /* A free-punch man says where he is; everybody else is at a named site. */
+    ...(result.freePunch
+      ? { free: true, place: String(req.body.place || req.body.placeName || '').trim() || undefined }
+      : {}),
   };
 
   if (movement === MOVEMENT.IN) {
-    record.project = result.project._id;
+    /* A man excused the geofence can punch with no site in range at all,
+       so the day may legitimately belong to no project. Only overwrite
+       when the gate actually found one. */
+    if (result.project) record.project = result.project._id;
     record.checkIn = stamp;
   } else {
     record.checkOut = stamp;
@@ -237,7 +245,9 @@ async function doPunch(req, res, movement) {
     entity: 'Attendance',
     entityId: record._id,
     entityCode: user.code,
-    summary: `${user.name} ${movement === MOVEMENT.IN ? 'checked in' : 'checked out'} at ${result.project.name} (${result.distance} m)`,
+    summary: `${user.name} ${movement === MOVEMENT.IN ? 'checked in' : 'checked out'} at ${
+      result.project ? `${result.project.name} (${result.distance} m)` : stamp.place || 'free punch'
+    }${result.freePunch ? ' — free punch' : ''}`,
   });
 
   return ok(
@@ -256,6 +266,17 @@ async function doPunch(req, res, movement) {
         workedMinutes: record.workedMinutes,
         workedLabel: time.formatDuration(record.workedMinutes),
       },
+      /*
+       * What being late costs him, said at the moment he marks himself
+       * rather than discovered on the payslip. null when the company is
+       * not charging by the minute.
+       *
+       * He is NOT stopped — he marks himself in and the figure goes with
+       * it, which is what was asked for. Blocking a late man from
+       * recording his attendance would only lose the record of a day he
+       * actually worked.
+       */
+      latePenalty: payrollRules.latePenalty(record.lateMinutes, settings),
       project: { id: result.project._id, name: result.project.name },
       distance: result.distance,
     },
@@ -408,7 +429,7 @@ exports.uploadAvatar = asyncHandler(async (req, res) => {
   if (!up) throw ApiError.badRequest('No image received', 'NO_FILE');
 
   const user = await User.findById(req.user.id);
-  if (user.avatar?.key && storage.usingBunny()) bunny.remove(user.avatar.key);
+  storage.remove(user.avatar?.key);
   user.avatar = { key: up.key, url: up.url };
   await user.save();
 
@@ -507,7 +528,14 @@ exports.inbox = asyncHandler(async (req, res) => {
   // each person only ever sees their own receipt, never the whole grid
   result.items = result.items.map((m) => {
     const mine = m.receipts.find((r) => String(r.user) === String(req.account._id));
-    return { ...m, receipts: undefined, read: Boolean(mine?.readAt), myReply: mine?.reply || null };
+    return {
+      ...m,
+      receipts: undefined,
+      read: Boolean(mine?.readAt),
+      myReply: mine?.reply || null,
+      // a preview only — the whole conversation comes with the message itself
+      thread: thread.preview(mine),
+    };
   });
 
   const unread = await Message.countDocuments({
@@ -538,14 +566,21 @@ exports.readInboxMessage = asyncHandler(async (req, res) => {
   return ok(res, {
     message: { ...message.toObject(), receipts: undefined },
     myReceipt: { readAt: mine.readAt, reply: mine.reply, repliedAt: mine.repliedAt },
+    thread: thread.render(mine, req.account._id),
   });
 });
 
 /**
  * POST /me/inbox/:id/reply — body: { reply }
- * The receipt that matters on a warning: he read it AND answered.
+ *
+ * A conversation, not a single answer: he may write again, and the sender
+ * can write back on `POST /me/messages/:id/reply`. The first line from him is
+ * still what marks a warning answered — see utils/thread.js.
  */
 exports.replyToMessage = asyncHandler(async (req, res) => {
+  const text = String(req.body.reply || '').trim();
+  if (!text) throw ApiError.badRequest('نص الرد مطلوب', 'REPLY_REQUIRED');
+
   const message = await Message.findOne({
     _id: req.params.id,
     'receipts.user': req.account._id,
@@ -553,23 +588,27 @@ exports.replyToMessage = asyncHandler(async (req, res) => {
   if (!message) throw ApiError.notFound('Message not found', 'MESSAGE_NOT_FOUND');
 
   const mine = message.receipts.find((r) => String(r.user) === String(req.account._id));
-  if (mine.repliedAt) throw ApiError.conflict('You have already answered this', 'ALREADY_REPLIED');
-
-  mine.reply = req.body.reply;
-  mine.repliedAt = new Date();
-  mine.readAt = mine.readAt || new Date();
+  thread.append(mine, req.account, text);
   await message.save();
 
   notify.push(message.from, {
     type: NOTIFICATION_TYPE.MESSAGE,
     title: `رد على ${message.subject}`,
-    body: `${req.account.name}: ${String(req.body.reply).slice(0, 100)}`,
+    body: `${req.account.name}: ${text.slice(0, 100)}`,
     entity: 'Message',
     entityId: message._id,
     entityCode: message.code,
+    data: { messageId: String(message._id), code: message.code },
   });
 
-  return ok(res, { myReceipt: { readAt: mine.readAt, reply: mine.reply, repliedAt: mine.repliedAt } }, 'Reply sent');
+  return ok(
+    res,
+    {
+      myReceipt: { readAt: mine.readAt, reply: mine.reply, repliedAt: mine.repliedAt },
+      thread: thread.render(mine, req.account._id),
+    },
+    'تم إرسال الرد'
+  );
 });
 
 /** GET /me/custody — what the company has in my name. */
@@ -609,6 +648,22 @@ exports.notifications = asyncHandler(async (req, res) => {
 
   const result = await paginateQuery(Notification, filter, { page, sort: { createdAt: -1 } });
   const unread = await Notification.countDocuments({ user: req.account._id, readAt: null });
+
+  /* The app routes a tap off `data`, so every row carries one — derived from
+     the entity it already points at, not from whoever remembered to set it.
+     That way notifications written before this existed open too. */
+  const KEY = { Message: 'messageId', Request: 'requestId', Attendance: 'attendanceId' };
+  result.items = result.items.map((row) => {
+    const key = KEY[row.entity];
+    return {
+      ...row,
+      data: {
+        ...(key && row.entityId ? { [key]: String(row.entityId) } : {}),
+        ...(row.entity ? { entity: row.entity, entityId: String(row.entityId || ''), code: row.entityCode || null } : {}),
+        ...(row.data || {}),
+      },
+    };
+  });
 
   return paginated(res, result, 'OK', { unread });
 });

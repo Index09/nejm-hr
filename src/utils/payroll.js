@@ -42,14 +42,64 @@ function summarise(records) {
  * passes the threshold it is a quarter of a day, however far past.
  */
 function lateDeduction(lateMinutes, salary, rules) {
+  if (rules.lateMode === LATE_MODE.NONE) return 0;
+
+  /*
+   * `flat` is settled first, and deliberately BEFORE the salary check
+   * below: it is a fixed fine per minute, so unlike the other two modes
+   * it does not need to know what the man earns. Requiring a salary here
+   * would silently forgive anyone whose salary is not on file yet.
+   */
+  if (rules.lateMode === LATE_MODE.FLAT) {
+    const chargeable = Math.max(0, lateMinutes - rules.monthlyGraceMinutes);
+    return chargeable * (Number(rules.latePerMinute) || 0);
+  }
+
   const daily = dailyRate(salary);
-  if (rules.lateMode === LATE_MODE.NONE || !daily) return 0;
+  if (!daily) return 0;
 
   if (rules.lateMode === LATE_MODE.QUARTER) {
     return lateMinutes > rules.quarterThresholdMinutes ? daily / 4 : 0;
   }
   const chargeable = Math.max(0, lateMinutes - rules.monthlyGraceMinutes);
   return (chargeable * daily) / rules.workdayMinutes;
+}
+
+/**
+ * What today's lateness costs, for showing a man the moment he marks
+ * himself in.
+ *
+ * `record.lateMinutes` is ALREADY past his shift's daily grace —
+ * `time.lateMinutes` subtracts it — so twenty minutes late on a fifteen
+ * minute grace arrives here as five, and five is what is charged.
+ *
+ * Only `flat` mode can answer this at punch time. The other two cannot:
+ * `minute` needs a slice of his salary and `quarter` depends on the
+ * whole month's lateness, neither of which is a figure you can put in
+ * front of someone at 7am.
+ *
+ * `monthlyGraceMinutes` comes back with it and is NOT applied. That
+ * forgiveness is a pool across the month, so whether today's five
+ * minutes fall inside it depends on days that have not happened yet.
+ * The caller gets both numbers and can say "five minutes, 5 ر.س, unless
+ * your monthly grace covers it" — which is true, where a single figure
+ * would have been a guess.
+ */
+function latePenalty(lateMinutes, settings) {
+  const rules = (settings && settings.payroll) || {};
+  if (rules.lateMode !== LATE_MODE.FLAT) return null;
+
+  const perMinute = Number(rules.latePerMinute) || 0;
+  const minutes = Math.max(0, Math.round(Number(lateMinutes) || 0));
+
+  return {
+    minutes,
+    perMinute,
+    /* whole riyals, as every other figure in this file is rounded */
+    amount: Math.round(minutes * perMinute),
+    monthlyGraceMinutes: Number(rules.monthlyGraceMinutes) || 0,
+    settled: 'payroll',
+  };
 }
 
 /** What absent days cost. `double` is the no-excuse rule. */
@@ -138,6 +188,7 @@ module.exports = {
   dailyRate,
   summarise,
   lateDeduction,
+  latePenalty,
   absenceDeduction,
   decide,
   staffRow,

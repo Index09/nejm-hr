@@ -7,6 +7,7 @@ const { EQUIPMENT_TYPE } = require('../config/constants');
 router.use(authenticate);
 
 router.get('/', permit('equipment:view'), controller.list);
+router.get('/movements', permit('equipment:view'), controller.movements);
 router.get('/:id', permit('equipment:view'), controller.get);
 
 router.post(

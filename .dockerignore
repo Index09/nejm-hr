@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+npm-debug.log
+uploads
+tests
+postman
+*.md
+.env
+.env.*
+!.env.example
+.vscode
+.idea
+.claude
+coverage
+.pm2

@@ -135,6 +135,22 @@ async function saveUpload(file, folder = 'uploads') {
 }
 
 /**
+ * Deletes a stored file, wherever it lives. Never throws: a replaced avatar
+ * whose old file has already gone is not a reason to fail the upload that
+ * replaced it.
+ */
+function remove(key) {
+  if (!key) return;
+  try {
+    if (usingBunny()) { bunny.remove(key); return; }
+    const full = path.join(ROOT, key);
+    if (full.startsWith(ROOT) && fs.existsSync(full)) fs.unlinkSync(full);
+  } catch (err) {
+    console.error('[storage] could not remove', key, err.message);
+  }
+}
+
+/**
  * Everything the app may have sent for one request, in one call.
  * `attachments` is what the app sends now; `attachment` and `photo` are the
  * older singular names, kept so nothing that already works breaks.
@@ -153,6 +169,7 @@ module.exports = {
   saveImages,
   saveUpload,
   collectAttachments,
+  remove,
   usingBunny,
   ROOT,
   IMAGE_TYPES,

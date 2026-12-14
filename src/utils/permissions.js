@@ -1,5 +1,10 @@
 const Role = require('../models/Role');
-const { ROLES, PERMISSION_ALIASES } = require('../config/constants');
+const {
+  ROLES,
+  PERMISSION_ALIASES,
+  isColumnKey,
+  isReportKey,
+} = require('../config/constants');
 
 /** The old name of a module, if it has one. `extras` -> `overtime`. */
 const OLD_NAME = Object.fromEntries(
@@ -44,8 +49,52 @@ async function roleCan(roleKey, permission) {
   if (roleKey === ROLES.OWNER) return true;
   const wanted = resolve(permission);
   const permissions = await permissionsOf(roleKey);
+  /* a column or a report is matched exactly — `employees:*` is every
+     employees ACTION, which is not every employees COLUMN */
+  if (isColumnKey(wanted) || isReportKey(wanted)) {
+    return permissions.some((p) => p === '*' || p === wanted);
+  }
   const [module] = wanted.split(':');
   return permissions.some((p) => p === '*' || p === wanted || p === `${module}:*`);
 }
 
-module.exports = { roleCan, permissionsOf, resolve, withAliases };
+/**
+ * May this role pull this report?
+ *
+ * `reports:<name>:view` is its own shape, and it is checked here rather than
+ * only on the web page — a report is data, and a url anyone can type is not
+ * a permission. `reports:*:view` grants every report; `*` grants everything.
+ */
+async function roleCanReport(roleKey, report, action = 'view') {
+  if (roleKey === ROLES.OWNER) return true;
+  const permissions = await permissionsOf(roleKey);
+  return permissions.some((p) => p === '*'
+    || p === `reports:${report}:${action}`
+    || p === `reports:*:${action}`);
+}
+
+/** Every report this role may pull, as the client needs it to draw the menu. */
+async function reportsOf(roleKey) {
+  if (roleKey === ROLES.OWNER) return ['*'];
+  const permissions = await permissionsOf(roleKey);
+  if (permissions.includes('*')) return ['*'];
+  return permissions.filter(isReportKey);
+}
+
+/** Every `employees:col:…` key on the role, verbatim. */
+async function columnsOf(roleKey) {
+  if (roleKey === ROLES.OWNER) return ['*'];
+  const permissions = await permissionsOf(roleKey);
+  if (permissions.includes('*')) return ['*'];
+  return permissions.filter(isColumnKey);
+}
+
+module.exports = {
+  roleCan,
+  roleCanReport,
+  reportsOf,
+  columnsOf,
+  permissionsOf,
+  resolve,
+  withAliases,
+};

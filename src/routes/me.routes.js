@@ -129,6 +129,17 @@ router.get('/safety/catalog', field.safetyCatalog);
 /* ---- hired labour ---- */
 router.get('/rentals', field.rentals);
 router.post(
+  '/rentals',
+  validate({
+    projectId: { required: true },
+    name: { required: true, minLength: 2 },
+    job: { required: true, minLength: 2 },
+    dailyRate: { required: true, type: 'number', min: 1 },
+    startKey: { dayKey: true },
+  }),
+  field.addRental
+);
+router.post(
   '/rentals/attendance',
   validate({
     projectId: { required: true },
@@ -154,6 +165,12 @@ router.post('/team', approvals.saveTeam);
 
 /* inbox — circulars, warnings, tasks and letters addressed to me */
 router.get('/messages', approvals.sentMessages);
+/* writing back on something I sent — the other half of the conversation */
+router.post(
+  '/messages/:id/reply',
+  validate({ reply: { required: true, minLength: 1 } }),
+  approvals.replyOnSent
+);
 router.post(
   '/inbox',
   validate({ subject: { required: true, minLength: 2 }, body: { required: true, minLength: 2 } }),

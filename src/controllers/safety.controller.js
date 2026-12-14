@@ -1,11 +1,13 @@
 const SafetyItem = require('../models/SafetyItem');
 const SafetyShipment = require('../models/SafetyShipment');
 const SafetyIssue = require('../models/SafetyIssue');
+const Request = require('../models/Request');
 const User = require('../models/User');
 const RentalWorker = require('../models/RentalWorker');
 
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { textFilter } = require('../utils/search');
 const { ok, created, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const { nextCode } = require('../utils/code');
@@ -17,6 +19,7 @@ const {
   CODE_PREFIX,
   SHIPMENT_STATUS,
   REQUEST_TYPE,
+  REQUEST_STATUS,
 } = require('../config/constants');
 
 /* ==================================================================
@@ -58,7 +61,7 @@ exports.updateItem = asyncHandler(async (req, res) => {
   const item = await SafetyItem.findById(req.params.id);
   if (!item) throw ApiError.notFound('Item not found', 'ITEM_NOT_FOUND');
 
-  ['name', 'nameEn', 'unit', 'minQuantity', 'reissueDays', 'active'].forEach((f) => {
+  ['name', 'nameEn', 'unit', 'minQuantity', 'reissueDays', 'price', 'active'].forEach((f) => {
     if (req.body[f] !== undefined) item[f] = req.body[f];
   });
   await item.save();
@@ -264,6 +267,75 @@ exports.createOrder = asyncHandler(async (req, res) => {
   );
 });
 
+/**
+ * GET /safety/orders — the engineer orders tab.
+ *
+ * An order IS a Request of type `safety`: an engineer asks for kit for
+ * named men, it goes up the approval chain, and approving it issues the
+ * stock in the same movement (see `utils/requestHandlers.js`). There is
+ * no "approved but not yet collected" state sitting in between.
+ *
+ * So this is the order book, not a queue. The storekeeper filters to
+ * `approved` to print what has been issued and to whom; the engineer
+ * filters to `pending` to see what he is still waiting on.
+ *
+ * The rows are read off the request payload rather than the issue log,
+ * because an order that was REFUSED still has rows worth reading, and
+ * the issue log by definition has nothing to say about one.
+ */
+exports.orders = asyncHandler(async (req, res) => {
+  const { page } = getPage(req);
+  const filter = { type: REQUEST_TYPE.SAFETY };
+  if (req.query.status) filter.status = req.query.status;
+  if (req.query.projectId) filter.project = req.query.projectId;
+  if (req.query.requesterId) filter.requester = req.query.requesterId;
+
+  const result = await paginateQuery(Request, filter, {
+    page,
+    sort: { createdAt: -1 },
+    populate: [
+      { path: 'requester', select: 'code name job' },
+      { path: 'project', select: 'code name' },
+    ],
+  });
+
+  const items = result.items.map((r) => {
+    const rows = r.payload?.rows || [];
+    return {
+      id: r._id,
+      code: r.code,
+      status: r.status,
+      title: r.title,
+      at: r.createdAt,
+      decidedAt: r.decidedAt || null,
+      requester: r.requester
+        ? { id: r.requester._id, code: r.requester.code, name: r.requester.name, job: r.requester.job }
+        : null,
+      project: r.project ? { id: r.project._id, code: r.project.code, name: r.project.name } : null,
+      rows: rows.map((row) => ({
+        name: row.name,
+        userId: row.userId || null,
+        workerId: row.workerId || null,
+        itemId: row.itemId,
+        itemName: row.itemName,
+        quantity: row.quantity,
+      })),
+      lines: rows.length,
+      pieces: rows.reduce((a, row) => a + (Number(row.quantity) || 0), 0),
+      /* What actually left the store when it was approved, if it was. */
+      issued: r.appliedResult?.issued ?? null,
+      lowStock: r.appliedResult?.lowStock || [],
+    };
+  });
+
+  const [ready, waiting] = await Promise.all([
+    Request.countDocuments({ type: REQUEST_TYPE.SAFETY, status: REQUEST_STATUS.APPROVED }),
+    Request.countDocuments({ type: REQUEST_TYPE.SAFETY, status: REQUEST_STATUS.PENDING }),
+  ]);
+
+  return paginated(res, { ...result, items }, 'OK', { ready, waiting });
+});
+
 /** GET /safety/issues — the issue log; `?userId=` is one man's record. */
 exports.issues = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
@@ -271,7 +343,34 @@ exports.issues = asyncHandler(async (req, res) => {
   if (req.query.userId) filter.user = req.query.userId;
   if (req.query.workerId) filter.worker = req.query.workerId;
   if (req.query.itemId) filter.item = req.query.itemId;
+  if (req.query.projectId) filter.project = req.query.projectId;
   if (req.query.earlyOnly === 'true') filter.earlyReissue = true;
+  if (req.query.variant) filter.variant = req.query.variant;
+
+  /* Who it went to. The rows hold a `user` OR a `worker` and never both,
+     so this is the only way to ask "staff only" / "rental only" without
+     the caller knowing which field is which. */
+  if (req.query.holder === 'staff' && !filter.user) filter.user = { $ne: null };
+  if (req.query.holder === 'rental' && !filter.worker) filter.worker = { $ne: null };
+
+  /* The day it was handed over. `from`/`to` are inclusive and either may
+     stand on its own, so "everything since the first" is one parameter. */
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || '') ? req.query.from : null;
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || '') ? req.query.to : null;
+  if (from || to) {
+    /* a backwards range is a slip, not an empty shelf — swap it */
+    const [lo, hi] = from && to && from > to ? [to, from] : [from, to];
+    filter.issuedKey = { ...(lo ? { $gte: lo } : {}), ...(hi ? { $lte: hi } : {}) };
+  }
+
+  /*
+   * `name` and `itemName` are frozen onto the row when the kit is handed
+   * over, so searching them finds a man by the name he had THAT DAY and
+   * an item by what it was called then. That is the right behaviour for
+   * a log: it should still read correctly after somebody is renamed.
+   */
+  const search = textFilter(req.query, ['name', 'itemName', 'variant']);
+  if (search) Object.assign(filter, search);
 
   const result = await paginateQuery(SafetyIssue, filter, {
     page,
@@ -280,9 +379,16 @@ exports.issues = asyncHandler(async (req, res) => {
       { path: 'user', select: 'code name' },
       { path: 'worker', select: 'code name' },
       { path: 'item', select: 'name unit' },
+      { path: 'project', select: 'code name' },
     ],
   });
-  return paginated(res, result);
+
+  return paginated(res, result, 'OK', {
+    from: from || null,
+    to: to || null,
+    pieces: result.items.reduce((a, r) => a + (r.quantity || 0), 0),
+    earlyOnPage: result.items.filter((r) => r.earlyReissue).length,
+  });
 });
 
 /**

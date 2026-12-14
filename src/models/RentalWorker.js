@@ -1,5 +1,5 @@
 const { Schema, model } = require('mongoose');
-const { RENTAL_STATUS, LEDGER_KIND } = require('../config/constants');
+const { RENTAL_STATUS, LEDGER_KIND, LEDGER_SOURCE } = require('../config/constants');
 
 /**
  * A line on the worker's statement (كشف حساب). Positive `amount` is money owed
@@ -12,6 +12,19 @@ const ledgerSchema = new Schema(
     description: { type: String, required: true },   // "سلفة", "بدل سكن", "خصم تلفيات"
     amount: { type: Number, required: true },
     kind: { type: String, enum: Object.values(LEDGER_KIND), required: true },
+    /**
+     * Why this line exists — see LEDGER_SOURCE.
+     *
+     * Defaults to `manual` so the lines written before this field
+     * existed read as what they almost all were: hand-entered items.
+     * The ones that were not are recoverable, since a line off an
+     * attendance sheet also carries `sheet`.
+     */
+    source: {
+      type: String,
+      enum: Object.values(LEDGER_SOURCE),
+      default: LEDGER_SOURCE.MANUAL,
+    },
     by: { type: Schema.Types.ObjectId, ref: 'User' },
     sheet: { type: Schema.Types.ObjectId, ref: 'RentalSheet' },
     createdAt: { type: Date, default: Date.now },

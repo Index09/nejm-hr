@@ -12,6 +12,20 @@ const assignmentSchema = new Schema(
     projectName: String,
     fromKey: { type: String, required: true },   // YYYY-MM-DD
     toKey: String,                               // null while it is still there
+
+    /**
+     * The hour it actually arrived and left, when anybody recorded one.
+     *
+     * The KEYS above stay the billing: a machine on site for part of a day
+     * is charged that day, which is how the yard has always counted and
+     * what `daysBetween` and the cost report use. These two are the log
+     * being honest about a lorry that turned up at four in the afternoon —
+     * precision for the dispute, not a change to the invoice.
+     *
+     * Null means nobody recorded a time, which is not the same as midnight.
+     */
+    fromAt: Date,
+    toAt: Date,
     dailyRate: { type: Number, required: true, min: 0 },
     by: { type: Schema.Types.ObjectId, ref: 'User' },
     note: String,

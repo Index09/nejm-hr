@@ -38,6 +38,7 @@ router.post(
   validate({ rows: { required: true, type: 'array', min: 1 } }),
   controller.createOrder
 );
+router.get('/orders', permit('safety:view'), controller.orders);
 router.get('/issues', permit('safety:view'), controller.issues);
 router.get('/check', permit('safety:view'), controller.check);
 

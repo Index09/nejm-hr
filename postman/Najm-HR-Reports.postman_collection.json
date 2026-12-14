@@ -1,0 +1,1268 @@
+{
+  "info": {
+    "_postman_id": "9f2c7a10-6d41-4e8b-9a33-0b7c5d2e41aa",
+    "name": "Najm HR — Reports",
+    "description": "The التقارير screen of the dashboard, and nothing else.\n\n15 reports in 6 groups. Every one answers the same shape —\n`{ key, title, columns, rows, count, totals, filters }` — with rows of\nplain strings and numbers, so the same answer can be drawn in a table,\nprinted, or written into a spreadsheet without the server knowing which.\n\n**Each report is its own permission.** A role holding\n`reports:attendance-daily:view` may pull that one and no other; the\ncatalogue leaves out what you may not have, and the server checks again\nwhen you ask. `reports:*:view` is every report, `*` is everything.\n\nGenerated from `src/config/reports.js` by `npm run postman:reports` —\nadd a report there and it appears here with its columns documented.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          ""
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "0 · Session",
+      "description": "Sign in first — every request below carries {{token}}.",
+      "item": [
+        {
+          "name": "Login (owner — sees every report)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"owner@najm.sa\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "The owner holds `*`, so every report in the catalogue is offered.\n\nThe reply also carries **`reports`** — the list of report keys this\naccount may pull (`[\"*\"]` for the owner). That is what the التقارير\nmenu is drawn from; the server checks the same thing again when the\nreport is actually asked for.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('token', j.data.token); } catch (e) {}",
+                  "console.log('reports this account may pull:', JSON.stringify(j.data.reports));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (HR — a narrower catalogue)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"1122311000\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "ريم العنزي, HR. She holds the attendance and employee reports and\nnone of the money ones.\n\nHer token is parked in `{{hrToken}}`, not `{{token}}`, so running\nthis folder top to bottom does not leave the rest of the collection\nsigned in as her. Use it on \"Refused — a report HR may not pull\".",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('hrToken', j.data.token); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pick a site to filter by",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                }
+              ]
+            },
+            "description": "Saves the first site into {{projectId}} for the filtered examples."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('projectId', j.data.items[0]._id); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1 · The التقارير screen",
+      "item": [
+        {
+          "name": "The catalogue",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports"
+              ]
+            },
+            "description": "Everything the screen needs to draw itself: six groups, each with the\nreports **this account may actually pull**. A report it may not hold\nis left out rather than shown and then refused — the menu and the\ngate agree, and the gate is the one that counts.\n\nEach card carries its `columns`, so the table can be drawn with its\nheaders before any data is fetched.\n\n`all` is the whole catalogue regardless of permission — that is what\nthe rules screen ticks boxes against when granting\n`reports:<key>:view` to a role."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"grouped\", () => pm.expect(d.groups).to.be.an(\"array\"));",
+                  "console.log(\"offered:\", d.groups.reduce((n, g) => n + g.reports.length, 0),",
+                  "  \"of\", d.all.length);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "The catalogue, as HR sees it",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports"
+              ]
+            },
+            "description": "The same call with a narrower account. Compare the group list with\nthe one above: the money reports are simply absent.\n\nSet the Authorization header of this request to `{{hrToken}}` — it is\nalready done below.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{hrToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "console.log(\"HR is offered:\", d.groups.flatMap((g) => g.reports.map((r) => r.key)).join(\", \"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2 · الحضور",
+      "item": [
+        {
+          "name": "تقرير الحضور اليومي",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-daily",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-daily"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**تقرير الحضور اليومي** — Daily attendance\n\nPermission: `reports:attendance-daily:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `site` — الموقع\n  3. `day` — اليوم\n  4. `in` — دخول\n  5. `out` — خروج\n  6. `status` — الحالة\n  7. `source` — المصدر\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"attendance-daily answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "تقرير التأخير",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-late",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-late"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**تقرير التأخير** — Late arrivals\n\nPermission: `reports:attendance-late:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `site` — الموقع\n  3. `day` — اليوم\n  4. `late` — دقائق التأخير (number)\n\n`totals` sums: `late`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"attendance-late answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "تقرير الغياب",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-absent",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-absent"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**تقرير الغياب** — Absences\n\nPermission: `reports:attendance-absent:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `site` — الموقع\n  3. `day` — اليوم\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"attendance-absent answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "التسجيل اليدوي والتحضير الإداري",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-manual",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-manual"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**التسجيل اليدوي والتحضير الإداري** — Manual and admin entries\n\nPermission: `reports:attendance-manual:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `site` — الموقع\n  3. `day` — اليوم\n  4. `source` — المصدر\n  5. `by` — سجّله\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"attendance-manual answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3 · الموظفون",
+      "item": [
+        {
+          "name": "بيانات الموظفين",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/employees",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "employees"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**بيانات الموظفين** — Employee data\n\nPermission: `reports:employees:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `identity` — الإقامة/الهوية\n  3. `jobTitle` — المهنة\n  4. `department` — القسم\n  5. `payType` — الصرف\n  6. `passport` — الجواز\n  7. `status` — الحالة\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"employees answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "الأجهزة المرتبطة",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/employee-devices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "employee-devices"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**الأجهزة المرتبطة** — Bound devices\n\nPermission: `reports:employee-devices:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `device` — الجهاز\n  3. `bound` — تاريخ الربط\n  4. `status` — الحالة\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"employee-devices answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "الوثائق المنتهية",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/documents-expiring",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "documents-expiring"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**الوثائق المنتهية** — Expiring documents\n\nPermission: `reports:documents-expiring:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `holder` — الاسم\n  2. `type` — الوثيقة\n  3. `number` — الرقم\n  4. `expiry` — الانتهاء\n  5. `left` — المتبقي (number)\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"documents-expiring answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "العهد",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/custody",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "custody"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**العهد** — Custody\n\nPermission: `reports:custody:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `holder` — الاسم\n  2. `item` — العهدة\n  3. `serial` — الرقم\n  4. `value` — القيمة (money)\n  5. `status` — الحالة\n\n`totals` sums: `value`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"custody answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4 · العمالة الإيجارية",
+      "item": [
+        {
+          "name": "العمال والتعيينات",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/rental-workers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "rental-workers"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**العمال والتعيينات** — Rental workers and appointments\n\nPermission: `reports:rental-workers:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `iqama` — الإقامة\n  3. `site` — الموقع\n  4. `daily` — اليومية (money)\n  5. `by` — عيّنه\n  6. `status` — الحالة\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"rental-workers answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "المستحقات غير المصروفة",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/rental-unpaid",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "rental-unpaid"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**المستحقات غير المصروفة** — Unpaid rental dues\n\nPermission: `reports:rental-unpaid:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `site` — الموقع\n  3. `stopped` — متوقف\n  4. `paidTo` — مصروف حتى\n  5. `due` — المستحق (money)\n\n`totals` sums: `due`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"rental-unpaid answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5 · الإضافيات",
+      "item": [
+        {
+          "name": "كل الإضافيات",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/extras",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "extras"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**كل الإضافيات** — All extras\n\nPermission: `reports:extras:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `day` — التاريخ\n  1. `type` — النوع\n  2. `site` — الموقع\n  3. `code` — الكود\n  4. `name` — الاسم\n  5. `amount` — المبلغ (money)\n  6. `status` — الاعتماد\n  7. `pay` — الصرف\n  8. `note` — ملاحظة\n\n`totals` sums: `amount`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"extras answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6 · السيفتي والمعدات",
+      "item": [
+        {
+          "name": "المخزون",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/safety-stock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "safety-stock"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**المخزون** — Stock on hand\n\nPermission: `reports:safety-stock:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `item` — الصنف\n  1. `unit` — الوحدة\n  2. `qty` — الكمية (number)\n  3. `min` — الحد الأدنى (number)\n  4. `price` — سعر الوحدة (money)\n  5. `value` — القيمة (money)\n  6. `state` — الحالة\n\n`totals` sums: `value`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"safety-stock answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "سجل الصرف",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/safety-issued",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "safety-issued"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**سجل الصرف** — Issue log\n\nPermission: `reports:safety-issued:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — الاسم\n  2. `item` — الصنف\n  3. `variant` — المقاس/النوع\n  4. `qty` — العدد (number)\n  5. `day` — التاريخ\n  6. `site` — الموقع\n  7. `cost` — التكلفة (money)\n\n`totals` sums: `cost`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"safety-issued answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "المعدات",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/equipment",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "equipment"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**المعدات** — Equipment\n\nPermission: `reports:equipment:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — الكود\n  1. `name` — المعدة\n  2. `plate` — اللوحة/الرقم\n  3. `site` — الموقع\n  4. `daily` — اليومية (money)\n  5. `status` — الحالة\n\nThis report has no totals row.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"equipment answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7 · المالية",
+      "item": [
+        {
+          "name": "مسيرات الإيجارات",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/rental-sheets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "rental-sheets"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "**مسيرات الإيجارات** — Rental payrolls\n\nPermission: `reports:rental-sheets:view`. A role without it gets **403**\n`REPORT_DENIED` from the server, not just a hidden menu item.\n\nColumns, in the order the rows come back:\n\n  0. `code` — #\n  1. `site` — الموقع\n  2. `from` — من\n  3. `to` — إلى\n  4. `workers` — العمال (number)\n  5. `days` — الأيام (number)\n  6. `total` — الإجمالي (money)\n  7. `status` — الحالة\n\n`totals` sums: `total`.\n\nFilters: `from` and `to` are day keys (YYYY-MM-DD) and are **inclusive**;\n`projectId` narrows to one site. All three are optional — with none, the\nreport answers for everything it knows. A backwards range is read the\nright way round; a date that is not a date is ignored."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"rental-sheets answers\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"rows match the columns it declared\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\", d.totals ? JSON.stringify(d.totals) : \"\");"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "8 · What goes wrong",
+      "item": [
+        {
+          "name": "Filtered — one site, one month",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-daily?from=2026-12-01&to=2026-12-31&projectId={{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-daily"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-12-01"
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31"
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}"
+                }
+              ]
+            },
+            "description": "The same report with all three filters actually sent, which is what\nthe modal does when somebody picks dates and a site.\n\n`filters` comes back on the response so the screen can show what it\nactually asked for, rather than what it thinks it asked for."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"every row is inside the range\", () =>",
+                  "  pm.expect(d.rows.every((r) => r[3] >= \"2026-12-01\" && r[3] <= \"2026-12-31\")).to.be.true);",
+                  "console.log(\"filters echoed:\", JSON.stringify(d.filters));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A range entered backwards",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-daily?from=2026-12-31&to=2026-12-01",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-daily"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-12-31"
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-01"
+                }
+              ]
+            },
+            "description": "Somebody picks the dates in the wrong boxes. The server reads the\nrange the right way round instead of answering with an empty table\nthat looks like \"no data\"."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"read the right way round\", () => pm.expect(d.filters.from).to.eql(\"2026-12-01\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A date that is not a date",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/attendance-daily?from=yesterday",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "attendance-daily"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "yesterday"
+                }
+              ]
+            },
+            "description": "Ignored rather than thrown on — the report answers unfiltered and says so in `filters`."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"still 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"the junk filter was dropped\", () =>",
+                  "  pm.expect(pm.response.json().data.filters.from).to.eql(null));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refused — a report HR may not pull",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/extras",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "extras"
+              ]
+            },
+            "description": "**403 `REPORT_DENIED`.**\n\nHR is not granted `reports:extras:view`. This is the whole point of the\nper-report key: hiding the card on the web page protects nothing, because\na url can be typed. Run \"Login (HR …)\" first.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{hrToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"and says why\", () => pm.expect(pm.response.json().code).to.eql(\"REPORT_DENIED\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A report that does not exist",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/no-such-report",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "no-such-report"
+              ]
+            },
+            "description": "**404 `REPORT_NOT_FOUND`**, not 403.\n\nThe key is checked against the catalogue before the permission is,\nbecause answering 403 for a report that was never written tells the\ncaller something that is not true."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"404\", () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:7000/api/v1",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "hrToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "projectId",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

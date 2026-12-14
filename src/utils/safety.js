@@ -27,7 +27,7 @@ async function reissueWarning(item, who, at = dayKey()) {
  * quantity off the shelf. Stock is decremented with a guarded `$inc` so two
  * orders approved at the same moment cannot push it below zero.
  */
-async function issue({ item, who, quantity = 1, at = dayKey(), project, request, by }) {
+async function issue({ item, who, variant = null, quantity = 1, at = dayKey(), project, request, by }) {
   const warning = await reissueWarning(item, who, at);
 
   const updated = await SafetyItem.findOneAndUpdate(
@@ -44,6 +44,7 @@ async function issue({ item, who, quantity = 1, at = dayKey(), project, request,
     name: who.name,
     item: item._id,
     itemName: item.name,
+    variant: variant || null,
     quantity,
     issuedKey: at,
     project,
@@ -56,6 +57,7 @@ async function issue({ item, who, quantity = 1, at = dayKey(), project, request,
   return {
     issued: true,
     item: item.name,
+    variant: variant || null,
     remaining: updated.quantity,
     low: updated.quantity <= updated.minQuantity,
     earlyReissue: warning.warn,

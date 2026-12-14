@@ -28,6 +28,18 @@ const settingSchema = new Schema(
     },
 
     /**
+     * The leave policy. One number today, and a section rather than a loose
+     * field because the next thing asked for is always a second one.
+     *
+     * This is the allowance for everybody who has no figure of their own on
+     * `user.leaveEntitlement`, so changing it here moves the whole company
+     * and leaves the individually-agreed contracts alone.
+     */
+    leave: {
+      annualDays: { type: Number, default: 30, min: 0, max: 365 },
+    },
+
+    /**
      * The deduction rules. A payroll run copies these onto itself, so changing
      * them next month never rewrites a run that is already approved.
      */
@@ -40,6 +52,14 @@ const settingSchema = new Schema(
       monthlyGraceMinutes: { type: Number, default: 10, min: 0 },
       /** Minutes in a working day — the divisor that turns late minutes into money. */
       workdayMinutes: { type: Number, default: 480, min: 60 },
+      /**
+       * What one late minute costs under `flat` mode — the same sum for
+       * everyone, rather than `minute` mode's slice of their own salary.
+       *
+       * Zero by default, so switching the mode on without setting a rate
+       * deducts nothing instead of guessing a number.
+       */
+      latePerMinute: { type: Number, default: 0, min: 0 },
       /** How many late minutes in the month before 'quarter' mode bites. */
       quarterThresholdMinutes: { type: Number, default: 30, min: 0 },
       decisionMode: { type: String, enum: Object.values(DECISION_MODE), default: DECISION_MODE.MANUAL },

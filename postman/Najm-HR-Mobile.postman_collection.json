@@ -38,9 +38,16 @@
               ],
               "path": [
                 "health"
+              ],
+              "query": [
+                {
+                  "key": "has",
+                  "value": "POST /me/messages/:id/reply",
+                  "disabled": true
+                }
               ]
             },
-            "description": "No token needed. Answers the server time and the page size, so the app can tell a server that is down from a token that has expired.",
+            "description": "No token needed, and the one call that says what this build is.\n\nIt answers the two things that could not be checked from outside:\n\n- `data.routes.total` and `data.routes.groups` — whether the version you are coding against is actually deployed. Enable `?has=POST /me/messages/:id/reply` to ask about one route; `data.has.served` is true or false.\n- `data.storage` — `driver` is `local` or `bunny`, and **`publicUrlSet` must be true on a deployed server** or every attachment url comes back pointing at localhost.\n\nThe /me routes check the token before they match a path, so a request for a route that does not exist is refused for the missing token rather than reported as missing. That is why this exists.",
             "auth": {
               "type": "noauth"
             }
@@ -120,6 +127,31 @@
               ]
             },
             "description": "The same session block as login, without signing in again. Call it on resume to pick up a permission or a site that changed while the app was closed."
+          },
+          "response": []
+        },
+        {
+          "name": "Routes this build serves",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/health/routes",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health",
+                "routes"
+              ]
+            },
+            "description": "The whole list, method and path, for diffing a deployment against this collection. **Needs a token** — any signed-in account will do, which is why it sits below *Login* rather than beside *Health*."
           },
           "response": []
         },
@@ -1114,41 +1146,6 @@
               }
             }
           ]
-        },
-        {
-          "name": "Safety gear order",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/me/requests/safety",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "me",
-                "requests",
-                "safety"
-              ]
-            },
-            "description": "Needs `safety:create`.\n\nItem **names** are resolved against the catalogue, because that is what the storekeeper’s list shows. Sending ids is better, since a name can be edited — run *Safety catalogue* first, then:\n\n```json\n\"items\": [{ \"userId\": \"...\", \"itemIds\": [\"{{safetyItemId}}\"] }]\n```\n\nAn item nobody stocks comes back 400 `ITEM_NOT_FOUND` naming it — never dropped silently. `data.warnings` lists men asking again inside the reissue period, and anything out of stock.\n\nThe shelf is only emptied by the final signature.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"items\": [\n    {\n      \"userId\": \"{{teammateId}}\",\n      \"items\": [\n        \"خوذة\",\n        \"حذاء سلامة\"\n      ]\n    }\n  ]\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": []
         }
       ]
     },
@@ -1356,7 +1353,7 @@
                 "catalog"
               ]
             },
-            "description": "The shelf, so the app stops carrying a hard-coded list. Each row: `{id, name, nameEn, unit, inStock, low, reissueDays}`."
+            "description": "The shelf, so the app stops carrying a hard-coded list. Each row: `{id, name, nameEn, unit, inStock, low, reissueDays, variantLabel, variantOptions}`.\n\n**Sizes and kinds come from here now.** Boots carry `variantLabel: \"المقاس\"` with `variantOptions: [\"40\"..\"45\"]`; helmets and vests carry `\"النوع\"` with `[\"عامل\",\"مهندس\"]`. Coveralls, harnesses and rain jackets carry letter sizes (`[\"S\",\"M\",\"L\",\"XL\",\"XXL\"]`) — so **never assume a size is a number**; draw whatever `variantOptions` holds. An item with neither has `variantLabel: null` and an empty list — draw no picker. A new size can then be stocked without shipping a build.\n\nThe shelf is 16 lines now, not 6: coveralls, harnesses, rubber boots, rain jackets, ear muffs and plugs, face shields, welding masks and gloves, knee pads. Nothing is hard-coded on the phone."
           },
           "response": [],
           "event": [
@@ -1371,6 +1368,40 @@
               }
             }
           ]
+        },
+        {
+          "name": "Take on a hired man",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/rentals",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "rentals"
+              ]
+            },
+            "description": "The man turns up at the gate and the engineer takes him on from the phone.\n\nHe is created at **`pending`** and the appointment request (`AP-…`) goes up in the same call — a worker nobody signed for must never reach an attendance sheet. He appears in *Rental men on this site* straight away, but `status: \"pending\"` and no `since`; only once the chain is signed does he turn `active` and become claimable.\n\nRequired: `projectId`, `name`, `job`, `dailyRate`. Everything else — `nationality`, `iqama`, `phone`, `supplier`, `nameEn`, `startKey` — is optional, because the paperwork often follows the man by a day.\n\n`startKey` defaults to today. The site must be one of his own: anything else is 403 `PROJECT_NOT_YOURS`.\n\n**The iqama is the duplicate check.** Sending one that is already on file is 409 `WORKER_EXISTS`, and the message names the man and the site he is already on, so the app can say so rather than just refusing.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"name\": \"عبد الرحمن داود\",\n  \"job\": \"حداد\",\n  \"dailyRate\": 140,\n  \"nationality\": \"سوداني\",\n  \"iqama\": \"2498011234\",\n  \"phone\": \"+966 55 000 1122\",\n  \"supplier\": \"مؤسسة الإمداد\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
         },
         {
           "name": "Rental men on this site",
@@ -1399,7 +1430,7 @@
                 }
               ]
             },
-            "description": "Each row `{id, name, job, present, since}`. If the man is already signed in on another site today, `dupDate` and `dupSite` say where — that is the duplicate warning the app shows before anyone claims him twice."
+            "description": "Each row `{id, code, name, job, dailyRate, status, since, projectId, site}`. If the man is already signed in on another site today, `dupDate` and `dupSite` say where — that is the duplicate warning the app shows before anyone claims him twice.\n\nMen waiting on their appointment are here too, at `status: \"pending\"`. Only `active` men can go on a sheet, so draw them differently and leave them unticked."
           },
           "response": [],
           "event": [
@@ -1409,11 +1440,46 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "try { const v = j.data.items[0].id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('rentalWorkerId', v); } catch (e) {}"
+                  "try { const v = j.data.items.filter((w) => w.status === \"active\")[0].id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('rentalWorkerId', v); } catch (e) {}"
                 ]
               }
             }
           ]
+        },
+        {
+          "name": "Safety gear order",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/requests/safety",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "requests",
+                "safety"
+              ]
+            },
+            "description": "Needs `safety:create`.\n\n**The size or the kind.** Three ways in, all ending in the same place — `variant` on the row, frozen onto the hand-over the storekeeper signs against. Pick whichever suits the screen:\n\n```json\n\"variants\": [{ \"itemId\": \"...\", \"item\": \"حذاء سلامة\", \"value\": \"42\" }]\n\"items\": [\"حذاء سلامة 42\"]      // the size on the end of the name\n\"items\": [\"كمامة\"]               // an item that has no size at all\n```\n\nThe options come from *Safety catalogue* (`variantLabel`, `variantOptions`) — stop hard-coding 40–45. A value that is not on that list is refused with 400 `BAD_VARIANT`, naming the ones that are.\n\n**Hired men go in the same list.** Send his `id` from *Rental men on this site* as `userId` with `rental: true`. (`workerId` still works, and an id that turns out to belong to a hired man is matched even with no flag.)\n\nItem **names** are resolved against the catalogue, because that is what the storekeeper’s list shows; `itemIds` is better, since a name can be edited — run *Safety catalogue* first and send `\"itemIds\": [\"{{safetyItemId}}\"]` instead. An item nobody stocks comes back 400 `ITEM_NOT_FOUND` naming it — never dropped silently. `data.warnings` lists men asking again inside the reissue period, and anything out of stock.\n\nThe shelf is only emptied by the final signature.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"items\": [\n    {\n      \"userId\": \"{{teammateId}}\",\n      \"items\": [\n        \"خوذة\",\n        \"حذاء سلامة\"\n      ],\n      \"variants\": [\n        {\n          \"item\": \"خوذة\",\n          \"value\": \"مهندس\"\n        },\n        {\n          \"item\": \"حذاء سلامة\",\n          \"value\": \"42\"\n        }\n      ]\n    },\n    {\n      \"userId\": \"{{rentalWorkerId}}\",\n      \"rental\": true,\n      \"items\": [\n        \"خوذة\"\n      ],\n      \"variants\": [\n        {\n          \"item\": \"خوذة\",\n          \"value\": \"عامل\"\n        }\n      ]\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
         },
         {
           "name": "Rental attendance for a range",
@@ -1514,7 +1580,7 @@
                 }
               ]
             },
-            "description": "`{id, code, name, projectId, from, down}`. **`projectId: null` means it is free to take.** `down` is a machine under repair — it cannot be moved."
+            "description": "`{id, code, name, projectId, from, fromAt, fromTime, down}`. **`projectId: null` means it is free to take.** `down` is a machine under repair — it cannot be moved.\n\n`from` is the day it arrived and `fromTime` the hour (`\"07:30\"`), or `null` when nobody recorded one — a machine entered without a time is not \"arrived at midnight\"."
           },
           "response": [],
           "event": [
@@ -1552,10 +1618,10 @@
                 "assign"
               ]
             },
-            "description": "Several at once. `data.moved` is what came; `data.skipped` is what did not and why — `IN_MAINTENANCE` or `ALREADY_THERE` — rather than failing the whole call.\n\nMoving a machine closes the stay it was on.",
+            "description": "Several at once. `data.moved` is what came; `data.skipped` is what did not and why — `IN_MAINTENANCE`, `ALREADY_THERE`, or `BEFORE_ARRIVAL` when the hour given is earlier than the one it reached its current site — rather than failing the whole call.\n\n**When it arrived.** Three shapes, whichever the screen has:\n\n- `from` + `fromTime` — two pickers, `\"2026-12-05\"` and `\"07:30\"`\n- `fromAt` — one full instant, `\"2026-12-05T07:30:00+03:00\"`\n- neither — now, which is the usual case at the gate\n\n`from` on its own still works and records no hour. That is deliberate: an arrival nobody timed is unknown, not midnight.\n\n**The day is still what is billed.** A machine on site for two hours is charged the day, as the yard has always counted it. The hour is for the log, not the invoice.\n\nMoving a machine closes the stay it was on at the same moment it starts the new one, so the log has no gap and no overlap.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-05\",\n  \"ids\": [\n    \"{{equipmentId}}\"\n  ]\n}",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-05\",\n  \"fromTime\": \"07:30\",\n  \"ids\": [\n    \"{{equipmentId}}\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1624,7 +1690,16 @@
                 "release"
               ]
             },
-            "description": "Sends it back to the yard and closes the stay, answering with how many days it was here."
+            "description": "Sends it back to the yard and closes the stay.\n\nTakes the same three shapes as the assign above — `toKey` + `toTime`, a full `toAt`, or nothing for now.\n\nAnswers with `days` (what it is billed, both ends inclusive) and `hours` — the real time on site, present only when both ends were timed, and never the basis of the cost.\n\nReleased on the day it arrived is normal. Released at an earlier HOUR than it arrived is `BAD_RANGE` — somebody typed in the wrong box.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"toKey\": \"2026-12-09\",\n  \"toTime\": \"16:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
           "response": []
         }
@@ -1666,7 +1741,7 @@
                 }
               ]
             },
-            "description": "Only what was addressed to him. A recipient never sees the whole receipt grid."
+            "description": "Only what was addressed to him. A recipient never sees the whole receipt grid.\n\nEach row carries a conversation **preview** — `thread {count, lastReply, lastAt, lastBy}` — not the whole thing. Open the message for that."
           },
           "response": [],
           "event": [
@@ -1704,7 +1779,7 @@
                 "{{messageId}}"
               ]
             },
-            "description": "Opening it marks it read, and the sender sees that come back."
+            "description": "Opening it marks it read, and the sender sees that come back.\n\n`thread` is the conversation with the sender, `[{reply, mine, name, at}]` oldest first. `mine` is worked out against whoever is asking, so the same line reads as yours to you and as theirs to them."
           },
           "response": []
         },
@@ -1731,7 +1806,7 @@
                 "reply"
               ]
             },
-            "description": "A warning is not answered by reading it — it stays owing a reply until this. Once only.",
+            "description": "A warning is not answered by reading it — it stays owing a reply until this.\n\n**Not once only any more.** Write as often as you like; the answer comes back with `thread`, the whole conversation, which is what the chat screen draws.\n\nThe *first* line you write is still what marks the warning answered — `myReceipt.reply` and `repliedAt` do not move after it, and that is what \"he answered\" means on the dashboard.\n\nThe conversation is between you and the sender only. A warning sent to five men holds five separate conversations, and none of them sees the others.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"reply\": \"تم الاطلاع، وسألتزم.\"\n}",
@@ -1776,7 +1851,19 @@
               }
             }
           },
-          "response": []
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.message.id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('sentMessageId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "My messages (رسائلي)",
@@ -1805,7 +1892,55 @@
                 }
               ]
             },
-            "description": "What he sent, and who answered. Each row carries `stats {sent, read, replied}` and `replies[]`.\n\n`GET /me/inbox?box=sent` is the same list under the other name."
+            "description": "What he sent, and who answered.\n\n- `thread` — every line in order: `[{reply, mine, name, at}]`. This is the chat screen.\n- `conversations` — the same lines split by recipient, for a message that went to several people: `[{userId, name, jobTitle, readAt, thread}]`.\n- `stats {sent, read, replied}` and the older `replies[]`, unchanged.\n\n`GET /me/inbox?box=sent` is the same list under the other name."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('sentMessageId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Write back on a message I sent",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/me/messages/{{sentMessageId}}/reply",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "me",
+                "messages",
+                "{{sentMessageId}}",
+                "reply"
+              ]
+            },
+            "description": "The other half of the conversation — answering on something **you** sent, which is what «رسائلي» needed.\n\nAdd `to` with a recipient id to write to one person. Left out, the line goes to everyone the message went to; it is stored once per conversation but comes back as one line in your `thread`, not once per recipient.\n\nOnly the sender may use this — anyone else gets 404.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reply\": \"شكرًا لكم.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           },
           "response": []
         }
@@ -1846,7 +1981,8 @@
                   "disabled": true
                 }
               ]
-            }
+            },
+            "description": "Every row carries `data` for routing the tap: `{messageId}` on a circular or a message, `{requestId}` on a request, plus `{entity, entityId, code}` on all of them. It is derived from what the notification already points at, so rows written before this existed open too."
           },
           "response": [],
           "event": [
@@ -2041,6 +2177,11 @@
     },
     {
       "key": "messageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "sentMessageId",
       "value": "",
       "type": "string"
     },

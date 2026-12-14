@@ -1,4 +1,8 @@
 node_modules/
 .env
 *.log
+
+# Files people uploaded. Runtime data, not source — and with a Bunny account
+# configured nothing is written here at all. The folder is created on demand.
+uploads/
 .DS_Store

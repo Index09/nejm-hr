@@ -5,11 +5,15 @@ const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { ok } = require('../utils/response');
 const audit = require('../utils/audit');
-const { REQUEST_TYPE_VALUES, REQUEST_STATUS, ROLE_VALUES } = require('../config/constants');
+const {
+  REQUEST_TYPE_VALUES, REQUEST_STATUS, ROLE_VALUES, REQUEST_TYPE_LABEL,
+} = require('../config/constants');
 
 /**
  * GET /approval-chains
- * One chain per request type. Not paginated — there are eleven types.
+ * One chain per request type. Not paginated — there are fourteen, and
+ * every one is listed whether or not anybody has configured it, because
+ * the unconfigured ones are the point of the screen.
  */
 exports.list = asyncHandler(async (_req, res) => {
   const chains = await ApprovalChain.find()
@@ -28,6 +32,10 @@ exports.list = asyncHandler(async (_req, res) => {
       type,
       configured: Boolean(byType[type]),
       pendingRequests: pendingByType[type] || 0,
+      /* a name before anyone has configured one, so an unconfigured row
+         reads as «إيقاف موظف شركة» rather than `stop_employee` */
+      name: REQUEST_TYPE_LABEL[type] || type,
+      label: REQUEST_TYPE_LABEL[type] || type,
       ...(byType[type] || { steps: [] }),
     })),
     roles: ROLE_VALUES,

@@ -80,6 +80,37 @@ function daysBetween(fromKey, toKey) {
   return Math.round((dayDate(toKey) - dayDate(fromKey)) / (DAY_MIN * MIN)) + 1;
 }
 
+/**
+ * Resolves "when did this happen" out of whatever the client sent, into the
+ * pair the models store: a day key, and the instant inside it.
+ *
+ *   { at: '2026-12-09T07:30:00+03:00' }   -> key from the instant, in local time
+ *   { day: '2026-12-09', hhmm: '07:30' }  -> that morning
+ *   { day: '2026-12-09' }                 -> the day, with NO instant
+ *   { }                                   -> now
+ *
+ * A day with no time comes back with `at: null` rather than midnight. The
+ * engineer who says "it arrived on the fifth" has not said 00:00, and a
+ * timestamp that precise would be invented — a null says plainly that only
+ * the day is known, and the day is what the billing uses anyway.
+ */
+function stampFrom({ at, day, hhmm } = {}) {
+  if (at) {
+    const parsed = at instanceof Date ? at : new Date(at);
+    if (!Number.isNaN(parsed.getTime())) return { key: dayKey(parsed), at: parsed };
+  }
+  const minutes = hhmmToMinutes(hhmm);
+  if (day) {
+    return { key: day, at: minutes === null ? null : instantFrom(day, minutes) };
+  }
+  if (minutes !== null) {
+    const today = dayKey();
+    return { key: today, at: instantFrom(today, minutes) };
+  }
+  const now = new Date();
+  return { key: dayKey(now), at: now };
+}
+
 /** Days from today until a key (negative = already passed). */
 function daysUntil(key, fromKey = dayKey()) {
   return Math.round((dayDate(key) - dayDate(fromKey)) / (DAY_MIN * MIN));
@@ -192,6 +223,7 @@ module.exports = {
   dayDate,
   addDays,
   dayRange,
+  stampFrom,
   daysBetween,
   daysUntil,
   weekDayIndex,
