@@ -97,7 +97,17 @@ services:
       MONGO_MAX_POOL: ${MONGO_MAX_POOL:-20}
 
     ports:
-      - "${API_HOST_PORT:-7000}:7000"
+      # 127.0.0.1, NOT 0.0.0.0.
+      #
+      # Docker writes its own iptables rules and they run BEFORE ufw's,
+      # so a port published to 0.0.0.0 is reachable from the internet
+      # even while `ufw status` shows it denied. Published that way the
+      # API answered on http://<server-ip>:7000 directly — no TLS, and
+      # around Cloudflare rather than through it.
+      #
+      # nginx and the tunnel both reach it from this same host, so
+      # loopback is all it ever needed.
+      - "127.0.0.1:${API_HOST_PORT:-7000}:7000"
 
     volumes:
       # Uploads live outside the image, or a rebuild loses every file
