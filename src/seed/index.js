@@ -32,7 +32,18 @@ const { CODE_PREFIX, REQUEST_TYPE } = require('../config/constants');
 const time = require('../utils/time');
 const data = require('./data');
 
-const PASSWORD = 'najm2026';
+/*
+ * The password every seeded account gets.
+ *
+ * `DEFAULT_PASSWORD` was already in the config and in .env, and this
+ * ignored it — so a server seeded straight onto a public domain came up
+ * with sixteen working logins whose password is written in this file,
+ * in the Postman collection and in the README. Setting the variable now
+ * actually changes them.
+ *
+ * Unset, it is still najm2026, so nothing local changes.
+ */
+const PASSWORD = require('../config/env').defaultPassword;
 
 /**
  * Seeds the rules table, shifts, sites, users and approval chains.

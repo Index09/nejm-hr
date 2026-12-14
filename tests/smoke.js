@@ -5306,6 +5306,29 @@ async function main() {
     }
   }
 
+
+  section('the seeded password is not fixed in the source');
+  {
+    /* A server seeded onto a public domain used to come up with every
+       account on a password written in the repo, the Postman collection
+       and the README. DEFAULT_PASSWORD existed and was ignored. */
+    const env = req('src/config/env');
+    const seed = req('src/seed');
+    check('the seeder takes its password from the config, not a literal',
+      seed.PASSWORD === env.defaultPassword,
+      `${seed.PASSWORD} vs ${env.defaultPassword}`);
+    check('and the source no longer carries one',
+      !/const PASSWORD = '[^']+'/.test(
+        require('fs').readFileSync('src/seed/index.js', 'utf8')),
+      'a literal is still in seed/index.js');
+    check('unset, it is still the old default so nothing local changes',
+      env.defaultPassword === 'najm2026' || Boolean(process.env.DEFAULT_PASSWORD),
+      env.defaultPassword);
+    check('and the seeded accounts really use it',
+      (await call('POST', '/auth/login',
+        { body: { identifier: 'owner@najm.sa', password: env.defaultPassword } })).status === 200);
+  }
+
   /* ---- 404 envelope ---- */
   const missing = await call('GET', '/nope', { token: tokens.owner });
   check('unknown route returns the standard failure envelope',

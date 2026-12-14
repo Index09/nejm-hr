@@ -1,0 +1,194 @@
+# New server — Ubuntu, as root
+
+Fresh start: the seeder fills the database. Nothing is carried over from
+the old server, which keeps running and keeps its data.
+
+Paste each block in order.
+
+---
+
+## 1. Docker
+
+```bash
+apt-get update && apt-get upgrade -y
+apt-get install -y ca-certificates curl git ufw
+timedatectl set-timezone Asia/Riyadh
+
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+docker compose version
+```
+
+## 2. Firewall
+
+```bash
+ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
+```
+
+7000 and 27018 stay closed — nginx reaches the API over loopback and
+Mongo is bound to 127.0.0.1. For the database from your laptop:
+`ssh -L 27018:127.0.0.1:27018 root@NEW.IP`
+
+## 3. Code
+
+```bash
+git clone https://github.com/Index09/nejm-hr.git /opt/hr
+cd /opt/hr
+git checkout mobile-backlog-round-2
+```
+
+> Push the branch first, or the clone has none of the Docker files.
+> Not pushing? From your own machine instead:
+> `rsync -avz --exclude node_modules --exclude .git --exclude uploads --exclude .env ./ root@NEW.IP:/opt/hr/`
+
+## 4. Secrets
+
+```bash
+cd /opt/hr
+cp .env.docker.example .env
+
+sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')|" .env
+sed -i "s|^MONGO_ROOT_PASSWORD=.*|MONGO_ROOT_PASSWORD=$(openssl rand -base64 24 | tr -d '\n/+=')|" .env
+sed -i "s|^MONGO_APP_PASSWORD=.*|MONGO_APP_PASSWORD=$(openssl rand -base64 24 | tr -d '\n/+=')|" .env
+sed -i "s|^PUBLIC_URL=.*|PUBLIC_URL=https://negm.cusmohub.store|" .env
+sed -i "s|^SEED_ON_BOOT=.*|SEED_ON_BOOT=true|" .env
+echo "TRUST_PROXY=1" >> .env
+chmod 600 .env
+
+grep -E '^(JWT_SECRET|MONGO_|PUBLIC_URL|SEED_ON_BOOT|TRUST_PROXY|DEFAULT_PASSWORD)' .env
+```
+
+### Change the seeded password first
+
+The seeder gives all sixteen accounts the same password, and on a server
+with a public domain those are working logins the moment it boots. The
+line to change is already in `.env`:
+
+```bash
+sed -i "s|^DEFAULT_PASSWORD=.*|DEFAULT_PASSWORD=$(openssl rand -base64 12 | tr -d '\n/+=')|" .env
+grep '^DEFAULT_PASSWORD' .env        # write this down — you sign in with it
+```
+
+Do it **before** step 6. After the seeder has run, the password is
+already hashed into the rows and changing this line does nothing.
+
+## 5. nginx + certificate
+
+```bash
+apt-get install -y nginx certbot python3-certbot-nginx
+
+cat > /etc/nginx/sites-available/najm <<'EOF'
+server {
+    listen 80;
+    server_name negm.cusmohub.store;
+
+    # default is 1m — attachments and base64 selfies would 413
+    client_max_body_size 16m;
+    # must stay under the 65s node holds a socket, or you get stray 502s
+    keepalive_timeout 60s;
+
+    location / {
+        proxy_pass http://127.0.0.1:7000;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+}
+EOF
+
+ln -sf /etc/nginx/sites-available/najm /etc/nginx/sites-enabled/najm
+rm -f /etc/nginx/sites-enabled/default
+nginx -t && systemctl reload nginx
+```
+
+Point the DNS for `negm.cusmohub.store` at this server, wait for it to
+resolve, then:
+
+```bash
+certbot --nginx -d negm.cusmohub.store
+```
+
+## 6. Start it
+
+```bash
+cd /opt/hr
+docker compose up -d --build
+docker compose logs -f seed      # watch it fill the database, then Ctrl-C
+docker compose ps
+```
+
+The seeder runs once and puts in 16 users, 5 sites, 4 shifts, 7 roles,
+7 rental workers, 16 safety items and the approval chains. It then
+**refuses to run again** on a database that has users in it, so leaving
+`SEED_ON_BOOT=true` cannot overwrite your work later.
+
+```bash
+curl -s localhost:7000/api/v1/health
+curl -s https://negm.cusmohub.store/api/v1/health
+```
+
+## 7. Sign in
+
+```bash
+cd /opt/hr && . ./.env
+curl -s -X POST https://negm.cusmohub.store/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d "{\"identifier\":\"owner@najm.sa\",\"password\":\"$DEFAULT_PASSWORD\"}"
+```
+
+| who | identifier | sees |
+|---|---|---|
+| owner | `owner@najm.sa` | everything |
+| project manager | `s.harbi@najm.sa` | his sites |
+| HR | `r.anazi@najm.sa` | people, leaves, documents |
+| finance | `t.mutairi@najm.sa` | payroll and costs |
+
+Change the owner's password from the dashboard once you are in, and
+delete or deactivate the demo staff you do not need.
+
+## 8. Finish
+
+```bash
+cd /opt/hr
+docker compose exec api node scripts/set-audit-retention.js
+```
+
+Then upload one document through the dashboard and open its `file.url`.
+It loads → `PUBLIC_URL` is right. It says `localhost` → `PUBLIC_URL` is
+not set; fix `.env` and `docker compose up -d api`.
+
+---
+
+## Day to day
+
+```bash
+cd /opt/hr
+docker compose logs -f api
+docker compose exec api pm2 status
+docker compose up -d --build api      # deploy a new version
+```
+
+Backup — uploaded files are **not** in the database dump, so both:
+
+```bash
+cd /opt/hr && set -a && . ./.env && set +a && mkdir -p /root/backups
+docker compose exec -T mongo mongodump -u "$MONGO_ROOT_USERNAME" -p "$MONGO_ROOT_PASSWORD" \
+  --authenticationDatabase admin --db najm_hr --archive=/tmp/b.gz --gzip
+docker compose cp mongo:/tmp/b.gz /root/backups/db-$(date +%F).gz
+docker run --rm -v hr_uploads:/src -v /root/backups:/out alpine \
+  tar czf /out/uploads-$(date +%F).tgz -C /src .
+```
+
+## If you want the old data after all
+
+Nothing here prevents it later — the old server still has everything.
+Restoring over the seeded rows is a `mongodump` there and a
+`mongorestore --drop` here, plus copying its `uploads/` into the
+`hr_uploads` volume. Ask and I will write it out.
