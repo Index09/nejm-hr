@@ -6,6 +6,7 @@ const SafetyItem = require('../models/SafetyItem');
 const Custody = require('../models/Custody');
 const Document = require('../models/Document');
 
+const env = require('../config/env');
 const engine = require('./attendanceEngine');
 const leaves = require('./leave');
 const safety = require('./safety');
@@ -23,6 +24,7 @@ const {
   RENTAL_STATUS,
   SHEET_STATUS,
   LEDGER_KIND,
+  LEDGER_SOURCE,
   CUSTODY_STATUS,
 } = require('../config/constants');
 
@@ -160,13 +162,31 @@ async function leave(request) {
   const user = await User.findById(p.userId).populate('shift');
   if (!user) return { applied: false, reason: 'user missing' };
 
+  /*
+   * Days can be taken between asking and signing. A request raised on
+   * the phone a fortnight ago, approved today, may now land on top of
+   * leave somebody else already recorded — and a second row over the
+   * same days charges his balance twice.
+   *
+   * Refused rather than merged: which of the two is right is a question
+   * for whoever is holding the paperwork, not for this.
+   */
+  const clash = await leaves.overlapping(user._id, p.fromKey, p.toKey);
+  if (clash) {
+    return {
+      applied: false,
+      reason: `overlaps leave ${clash.code} (${clash.fromKey} → ${clash.toKey})`,
+      conflict: clash.code,
+    };
+  }
+
   const created = await leaves.createLeave(user, {
     ...p,
     request: request._id,
     approvedBy: request.steps.filter((s) => s.actedBy).map((s) => s.actedBy),
   });
 
-  return { leave: created._id, code: created.code, days: created.days };
+  return { applied: true, leave: created._id, code: created.code, days: created.days };
 }
 
 /** new device — payload: { userId, deviceId, model } */
@@ -284,6 +304,7 @@ async function rentalSheet(request) {
             description: `حضور ${sheet.fromKey} — ${sheet.toKey} (${row.days.length} يوم)`,
             amount: row.days.length * row.dailyRate,
             kind: LEDGER_KIND.CREDIT,
+            source: LEDGER_SOURCE.SHEET,
             by: request.requester,
             sheet: sheet._id,
           },
@@ -433,6 +454,115 @@ async function clearance(request) {
   };
 }
 
+/* ---------------- the three the rules screen was drawing ---------------- */
+
+/**
+ * payroll — المسيرات والرواتب
+ * payload: { payrollId }
+ *
+ * The signatures are the authority to pay; the run is what gets paid.
+ * This only flips the run to approved and locks it — it does NOT settle
+ * the rows, because settling is `POST /payroll/:id/approve` and doing it
+ * in two places is how a month gets paid twice. A chain that ends here
+ * leaves the run approved and the money still to be released by finance
+ * on the payroll screen, which is the order the office already works in.
+ */
+async function payrollApproval(request) {
+  const Payroll = require('../models/Payroll');
+  const p = request.payload || {};
+  if (!p.payrollId) return { applied: false, reason: 'no payroll named' };
+
+  const payroll = await Payroll.findById(p.payrollId);
+  if (!payroll) return { applied: false, reason: 'payroll missing' };
+  if (payroll.locked) return { applied: false, reason: 'already locked' };
+
+  payroll.signedOff = { at: new Date(), request: request._id };
+  await payroll.save();
+
+  return {
+    applied: true,
+    payroll: payroll.code,
+    note: 'signed off — release it on the payroll screen',
+  };
+}
+
+/**
+ * password — استعادة كلمة المرور
+ * payload: { userId }
+ *
+ * Resets to the company default and forces a change at the next sign-in.
+ * The new password is NOT carried on the request: a request is read by
+ * everybody in the chain and lives in the log afterwards, so a password
+ * written on it would be readable by all of them for ever.
+ */
+async function passwordReset(request) {
+  const p = request.payload || {};
+  const user = await User.findById(p.userId).select('+password');
+  if (!user) return { applied: false, reason: 'user missing' };
+
+  user.password = env.defaultPassword;
+  user.mustChangePassword = true;
+  await user.save();
+
+  notify.push(user._id, {
+    type: NOTIFICATION_TYPE.REQUEST_APPROVED,
+    title: 'تم إعادة تعيين كلمة المرور',
+    body: 'سجّل الدخول بكلمة المرور الافتراضية ثم اختر كلمة مرور جديدة.',
+  });
+
+  return { applied: true, user: user.code, mustChangePassword: true };
+}
+
+/**
+ * stop_employee — إيقاف موظف شركة
+ * payload: { userId, reason, returnDate? }
+ *
+ * Stands a company employee down. Suspended means he cannot sign in and
+ * cannot punch, so the attendance board stops expecting him instead of
+ * marking him absent every morning.
+ *
+ * `returnDate` makes it a stop with an end in sight; without one it is
+ * open-ended. Either way a line goes in his file, because a man finding
+ * out he is stopped should not be the first record of it.
+ */
+async function stopEmployee(request) {
+  const p = request.payload || {};
+  const user = await User.findById(p.userId);
+  if (!user) return { applied: false, reason: 'user missing' };
+  if (user.status === USER_STATUS.SUSPENDED) {
+    return { applied: false, reason: 'already stopped' };
+  }
+
+  const before = user.status;
+  user.status = USER_STATUS.SUSPENDED;
+  if (p.returnDate) user.returnDate = new Date(p.returnDate);
+  user.notes.unshift({
+    text: `إيقاف${p.returnDate ? ` حتى ${String(p.returnDate).slice(0, 10)}` : ''}`
+      + `${p.reason ? ` — ${p.reason}` : ''} (${request.code})`,
+    /* the chain signed it, not a person at a keyboard — and the request
+       code above is what leads back to who actually put their name to it */
+    byName: 'سلسلة الاعتماد',
+  });
+  await user.save();
+
+  notify.push(user._id, {
+    type: NOTIFICATION_TYPE.REQUEST_APPROVED,
+    title: 'تم إيقافك عن العمل',
+    body: p.reason || 'راجع الموارد البشرية',
+    entity: 'Request',
+    entityId: request._id,
+    entityCode: request.code,
+  });
+
+  return {
+    applied: true,
+    user: user.code,
+    from: before,
+    to: USER_STATUS.SUSPENDED,
+    returnDate: p.returnDate || null,
+  };
+}
+
 const handlers = {
   [REQUEST_TYPE.MANUAL_ATTENDANCE]: manualAttendance,
   [REQUEST_TYPE.CORRECTION]: correction,
@@ -445,6 +575,9 @@ const handlers = {
   [REQUEST_TYPE.EXTRA]: extraSheet,
   [REQUEST_TYPE.SAFETY]: safetyOrder,
   [REQUEST_TYPE.CLEARANCE]: clearance,
+  [REQUEST_TYPE.PAYROLL]: payrollApproval,
+  [REQUEST_TYPE.PASSWORD_RESET]: passwordReset,
+  [REQUEST_TYPE.STOP_EMPLOYEE]: stopEmployee,
 };
 
 /**

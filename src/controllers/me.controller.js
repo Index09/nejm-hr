@@ -14,6 +14,7 @@ const { ok, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const engine = require('../utils/attendanceEngine');
 const time = require('../utils/time');
+const payrollRules = require('../utils/payroll');
 const geo = require('../utils/geo');
 const storage = require('../utils/storage');
 const notify = require('../utils/notify');
@@ -220,10 +221,17 @@ async function doPunch(req, res, movement) {
     source: ATTENDANCE_SOURCE.APP,
     photo,
     deviceId: req.body.deviceId,
+    /* A free-punch man says where he is; everybody else is at a named site. */
+    ...(result.freePunch
+      ? { free: true, place: String(req.body.place || req.body.placeName || '').trim() || undefined }
+      : {}),
   };
 
   if (movement === MOVEMENT.IN) {
-    record.project = result.project._id;
+    /* A man excused the geofence can punch with no site in range at all,
+       so the day may legitimately belong to no project. Only overwrite
+       when the gate actually found one. */
+    if (result.project) record.project = result.project._id;
     record.checkIn = stamp;
   } else {
     record.checkOut = stamp;
@@ -237,7 +245,9 @@ async function doPunch(req, res, movement) {
     entity: 'Attendance',
     entityId: record._id,
     entityCode: user.code,
-    summary: `${user.name} ${movement === MOVEMENT.IN ? 'checked in' : 'checked out'} at ${result.project.name} (${result.distance} m)`,
+    summary: `${user.name} ${movement === MOVEMENT.IN ? 'checked in' : 'checked out'} at ${
+      result.project ? `${result.project.name} (${result.distance} m)` : stamp.place || 'free punch'
+    }${result.freePunch ? ' — free punch' : ''}`,
   });
 
   return ok(
@@ -256,6 +266,17 @@ async function doPunch(req, res, movement) {
         workedMinutes: record.workedMinutes,
         workedLabel: time.formatDuration(record.workedMinutes),
       },
+      /*
+       * What being late costs him, said at the moment he marks himself
+       * rather than discovered on the payslip. null when the company is
+       * not charging by the minute.
+       *
+       * He is NOT stopped — he marks himself in and the figure goes with
+       * it, which is what was asked for. Blocking a late man from
+       * recording his attendance would only lose the record of a day he
+       * actually worked.
+       */
+      latePenalty: payrollRules.latePenalty(record.lateMinutes, settings),
       project: { id: result.project._id, name: result.project.name },
       distance: result.distance,
     },

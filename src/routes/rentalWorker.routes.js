@@ -9,6 +9,9 @@ const { LEDGER_KIND } = require('../config/constants');
 router.use(authenticate, loadUser);
 
 router.get('/', permit('rental_workers:view'), controller.list);
+/* BEFORE '/:id', or 'statements' is read as a worker id and every
+   request 404s on a CastError */
+router.get('/statements', permit('rental_workers:view'), controller.statements);
 router.get('/:id', permit('rental_workers:view'), controller.get);
 
 router.post(
@@ -42,6 +45,15 @@ router.post(
     amount: { required: true, type: 'number', min: 0 },
   }),
   controller.addLedgerLine
+);
+
+/* one line off a statement. `rental_workers:update`, not `:delete` —
+   `:delete` is for striking a man off, and the two are not the same
+   authority */
+router.delete(
+  '/:id/ledger/:lineId',
+  permit('rental_workers:update'),
+  controller.removeLedgerLine
 );
 
 router.delete('/:id', permit('rental_workers:delete'), controller.remove);

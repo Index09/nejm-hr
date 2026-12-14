@@ -9,7 +9,21 @@
     "seed": "node src/seed/index.js",
     "seed:fresh": "node src/seed/index.js --fresh",
     "smoke": "node tests/smoke.js",
-    "migrate:safety-variants": "node scripts/add-safety-variants.js"
+    "migrate:safety-variants": "node scripts/add-safety-variants.js",
+    "seed:safety-items": "node scripts/add-safety-items.js",
+    "postman:mobile": "node scripts/make-mobile-collection.js",
+    "migrate:safety-prices": "node scripts/set-safety-prices.js",
+    "postman:dashboard": "node scripts/make-dashboard-collection.js",
+    "postman:reports": "node scripts/make-reports-collection.js",
+    "postman:check": "node scripts/check-postman.js",
+    "postman:run": "node scripts/run-postman.js",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f api",
+    "docker:reload": "docker compose exec api pm2 reload najm-hr-api",
+    "docker:seed": "docker compose run --rm seed",
+    "docker:mongo": "docker compose exec mongo mongosh -u \"$MONGO_ROOT_USERNAME\" -p --authenticationDatabase admin",
+    "migrate:audit-retention": "node scripts/set-audit-retention.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

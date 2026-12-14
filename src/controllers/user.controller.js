@@ -10,7 +10,9 @@ const { getPage, paginateQuery } = require('../utils/paginate');
 const { nextCode } = require('../utils/code');
 const emailUtil = require('../utils/email');
 const audit = require('../utils/audit');
+const fieldRules = require('../utils/fieldRules');
 const env = require('../config/env');
+const { USER_FIELDS, FIELD_GROUPS } = require('../config/userFields');
 const {
   CODE_PREFIX,
   USER_STATUS,
@@ -68,6 +70,7 @@ function buildFilter(query) {
 exports.list = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
   const filter = buildFilter(req.query);
+  const levels = await fieldRules.levelsFor(req.user);
 
   const result = await paginateQuery(User, filter, {
     page,
@@ -84,6 +87,10 @@ exports.list = asyncHandler(async (req, res) => {
     { $group: { _id: '$status', n: { $sum: 1 } } },
   ]);
 
+  /* the rules are per caller, so the columns are taken off here rather than
+     in the query — one `select` cannot serve two HR men with different rules */
+  result.items = fieldRules.redactList(result.items, levels);
+
   return paginated(res, result, 'OK', {
     counters: {
       total: result.total,
@@ -91,6 +98,9 @@ exports.list = asyncHandler(async (req, res) => {
       onLeave: counters.find((c) => c._id === USER_STATUS.ON_LEAVE)?.n || 0,
       suspended: counters.find((c) => c._id === USER_STATUS.SUSPENDED)?.n || 0,
     },
+    /* so the table knows which columns to draw, rather than guessing from
+       the first row — a null salary and a hidden salary look the same */
+    fields: { hidden: fieldRules.hiddenFrom(levels), writable: fieldRules.writableBy(levels) },
   });
 });
 
@@ -102,8 +112,15 @@ exports.get = asyncHandler(async (req, res) => {
     .populate('directManager', 'code name nameEn role');
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
 
+  const levels = await fieldRules.levelsFor(req.user);
   const role = await Role.findOne({ key: user.role }).lean();
-  return ok(res, { user: user.toPublic(), role });
+  return ok(res, {
+    user: fieldRules.redact(user.toPublic(), levels),
+    role,
+    /* the form draws its inputs from this: hidden fields are not rendered,
+       `read` ones are rendered disabled */
+    fields: { levels, hidden: fieldRules.hiddenFrom(levels), writable: fieldRules.writableBy(levels) },
+  });
 });
 
 /**
@@ -113,6 +130,11 @@ exports.get = asyncHandler(async (req, res) => {
  */
 exports.create = asyncHandler(async (req, res) => {
   const body = req.body;
+
+  /* `password` and `fieldRules` are not fields of the man, and `code` is
+     generated here when it is not sent */
+  const levels = await fieldRules.levelsFor(req.user);
+  fieldRules.assertWritable(body, levels, { ignore: ['password', 'fieldRules'] });
 
   const clash = await User.findOne({
     $or: [
@@ -136,8 +158,14 @@ exports.create = asyncHandler(async (req, res) => {
   if (body.shift && !(await Shift.exists({ _id: body.shift }))) {
     throw ApiError.badRequest('Unknown shift', 'BAD_SHIFT');
   }
+  if (body.role && !(await Role.exists({ key: body.role }))) {
+    throw ApiError.badRequest('Unknown role', 'BAD_ROLE');
+  }
 
   const password = body.password || env.defaultPassword;
+  /* field rules are set through their own endpoint, behind `roles:update` —
+     never smuggled in on the create form */
+  delete body.fieldRules;
   const user = await User.create({
     ...body,
     code: body.code || (await nextCode(CODE_PREFIX.USER)),
@@ -162,7 +190,7 @@ exports.create = asyncHandler(async (req, res) => {
     summary: `${user.name} added as ${user.role}`,
   });
 
-  return created(res, { user: user.toPublic() }, 'Employee created');
+  return created(res, { user: fieldRules.redact(user.toPublic(), levels) }, 'Employee created');
 });
 
 /** PATCH /users/:id */
@@ -170,11 +198,20 @@ exports.update = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
 
+  /* A field this caller cannot write is refused outright rather than dropped
+     silently: a form that says it saved the salary and did not is worse than
+     one that says it may not. `role` is governed too, so it is not listed as
+     an exception here. */
+  const levels = await fieldRules.levelsFor(req.user);
+  fieldRules.assertWritable(req.body, levels, { ignore: ['fieldRules'] });
+
   const before = user.toPublic();
   const editable = [
     'name', 'nameEn', 'email', 'phone', 'jobTitle', 'department', 'nationality',
     'iqamaNumber', 'nationalId', 'hasPassport', 'salary', 'payType', 'hireDate',
     'endDate', 'returnDate', 'directManager', 'projects', 'shift', 'accountNumber',
+    /* his own leave allowance, when his contract differs from the company's */
+    'leaveEntitlement', 'leaveCarryOver',
   ];
   editable.forEach((f) => {
     if (req.body[f] !== undefined) user[f] = req.body[f];
@@ -182,7 +219,11 @@ exports.update = asyncHandler(async (req, res) => {
 
   // The role is a plain string on the user — this is the only place it changes.
   if (req.body.role !== undefined) {
-    if (!ROLE_VALUES.includes(req.body.role)) throw ApiError.badRequest('Unknown role', 'BAD_ROLE');
+    /* checked against the Role collection, not a list frozen at boot — the
+       rules screen creates roles, and a new one must be assignable at once */
+    if (!(await Role.exists({ key: req.body.role }))) {
+      throw ApiError.badRequest('Unknown role', 'BAD_ROLE');
+    }
     user.role = req.body.role;
   }
 
@@ -198,7 +239,7 @@ exports.update = asyncHandler(async (req, res) => {
     after: user.toPublic(),
   });
 
-  return ok(res, { user: user.toPublic() }, 'Employee updated');
+  return ok(res, { user: fieldRules.redact(user.toPublic(), levels) }, 'Employee updated');
 });
 
 /**
@@ -211,6 +252,12 @@ exports.setStatus = asyncHandler(async (req, res) => {
   const { status, reason, returnDate } = req.body;
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const levels = await fieldRules.levelsFor(req.user);
+  fieldRules.assertWritable(
+    { status, ...(returnDate !== undefined ? { returnDate } : {}) },
+    levels
+  );
 
   const before = user.status;
   user.status = status;
@@ -241,7 +288,7 @@ exports.setStatus = asyncHandler(async (req, res) => {
     after: { status },
   });
 
-  return ok(res, { user: user.toPublic() }, 'Status updated');
+  return ok(res, { user: fieldRules.redact(user.toPublic(), levels) }, 'Status updated');
 });
 
 /**
@@ -252,6 +299,9 @@ exports.setProjects = asyncHandler(async (req, res) => {
   const { projects = [] } = req.body;
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const levels = await fieldRules.levelsFor(req.user);
+  fieldRules.assertWritable({ projects }, levels);
 
   const found = await Project.countDocuments({ _id: { $in: projects } });
   if (found !== projects.length) throw ApiError.badRequest('Unknown project in the list', 'BAD_PROJECT');
@@ -271,7 +321,7 @@ exports.setProjects = asyncHandler(async (req, res) => {
   });
 
   await user.populate('projects', 'name nameEn area radius location');
-  return ok(res, { user: user.toPublic() }, 'Sites updated');
+  return ok(res, { user: fieldRules.redact(user.toPublic(), levels) }, 'Sites updated');
 });
 
 /**
@@ -350,6 +400,8 @@ exports.uploadAvatar = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
 
+  fieldRules.assertWritable({ avatar: true }, await fieldRules.levelsFor(req.user));
+
   // through the storage layer, so this works with or without a Bunny account
   const uploaded = await storage.saveUpload(req.file, 'avatars');
   storage.remove(user.avatar?.key);
@@ -369,6 +421,8 @@ exports.manageDevice = asyncHandler(async (req, res) => {
   const { action } = req.body;
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  fieldRules.assertWritable({ device: true }, await fieldRules.levelsFor(req.user));
 
   if (action === 'approve') {
     if (!user.device?.pendingDeviceId) {
@@ -446,6 +500,9 @@ exports.addNote = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
 
+  /* the staff file is one of the fields an HR man can be shut out of */
+  fieldRules.assertWritable({ notes: true }, await fieldRules.levelsFor(req.user));
+
   user.notes.unshift({ text, by: req.user.id, byName: req.user.name });
   await user.save();
 
@@ -464,6 +521,8 @@ exports.addNote = asyncHandler(async (req, res) => {
 exports.removeNote = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id);
   if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  fieldRules.assertWritable({ notes: true }, await fieldRules.levelsFor(req.user));
 
   const note = user.notes.id(req.params.noteId);
   if (!note) throw ApiError.notFound('Note not found', 'NOTE_NOT_FOUND');
@@ -494,5 +553,62 @@ exports.options = asyncHandler(async (req, res) => {
     .limit(500)
     .lean();
 
-  return ok(res, { users });
+  const levels = await fieldRules.levelsFor(req.user);
+  return ok(res, { users: fieldRules.redactList(users, levels) });
+});
+
+/**
+ * GET /users/field-rules
+ * The governable fields with their Arabic labels and groups, plus the levels
+ * the CALLER has — so the rules screen can be drawn, and so a dashboard can
+ * ask once instead of inferring what is missing from a response.
+ */
+exports.fieldCatalog = asyncHandler(async (req, res) => {
+  const mine = await fieldRules.catalogFor(req.user);
+  return ok(res, {
+    fields: USER_FIELDS,
+    groups: FIELD_GROUPS,
+    levels: ['hidden', 'read', 'write'],
+    mine: { levels: mine.levels, hidden: mine.hidden, writable: mine.writable },
+  });
+});
+
+/**
+ * PUT /users/:id/field-rules
+ * body: { fieldRules: { salary: 'hidden', iqamaNumber: 'read' } }
+ *
+ * One person's exceptions to what their role allows. Behind `roles:update`,
+ * not `employees:update`: deciding who may see a salary is managing the rules,
+ * not managing an employee, and the two must not be the same key — otherwise
+ * anyone who can edit staff could widen their own access.
+ *
+ * Send `{}` to clear the exceptions and put the person back on the role.
+ */
+exports.setFieldRules = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('Employee not found', 'USER_NOT_FOUND');
+
+  const clean = fieldRules.validateRules(req.body.fieldRules);
+  const before = user.fieldRules ? Object.fromEntries(user.fieldRules) : {};
+
+  user.fieldRules = Object.keys(clean).length ? clean : undefined;
+  await user.save();
+
+  audit.log(req, {
+    action: 'user.field_rules',
+    entity: 'User',
+    entityId: user._id,
+    entityCode: user.code,
+    summary: Object.keys(clean).length
+      ? `${user.name}: ${Object.entries(clean).map(([f, l]) => `${f}=${l}`).join(', ')}`
+      : `${user.name} put back on the ${user.role} role's field rules`,
+    before: { fieldRules: before },
+    after: { fieldRules: clean },
+  });
+
+  return ok(
+    res,
+    { fieldRules: clean, effective: await fieldRules.levelsFor({ id: user._id, role: user.role }) },
+    'Field rules updated'
+  );
 });

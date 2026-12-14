@@ -15,6 +15,18 @@ const punchSchema = new Schema(
     },
     /** Metres from the site centre at the moment of the punch. */
     distance: Number,
+    /**
+     * Where the man said he was, in words — "الطريق الدائري", "سكن العمال".
+     * Only a free-punch man has one: everybody else punches at a site the
+     * company already named, so the site IS the place.
+     */
+    place: String,
+    /**
+     * True when the site or clock check was waived for this punch. Written
+     * at the moment it happens, because the exception can be taken away
+     * later and the row must still explain itself a year from now.
+     */
+    free: { type: Boolean, default: undefined },
     source: { type: String, enum: Object.values(ATTENDANCE_SOURCE), default: ATTENDANCE_SOURCE.APP },
     photo: { key: String, url: String },
     deviceId: String,

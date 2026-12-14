@@ -29,6 +29,7 @@ const Payroll = require('../models/Payroll');
 const { ensureSequenceAtLeast } = require('../utils/code');
 const approval = require('../utils/approval');
 const { CODE_PREFIX, REQUEST_TYPE } = require('../config/constants');
+const time = require('../utils/time');
 const data = require('./data');
 
 const PASSWORD = 'najm2026';
@@ -170,6 +171,57 @@ async function seed({ fresh = false, quiet = false } = {}) {
       { upsert: true, setDefaultsOnInsert: true }
     );
   }
+  /*
+   * A kit issue log. The "سجل الصرف" tab was reading an endpoint that
+   * worked perfectly and had nothing to show, because the seed cleared
+   * this collection and never filled it.
+   *
+   * These are written straight to the collection rather than through
+   * `utils/safety.issue()`, for the same reason the shipment above is:
+   * the opening quantities in `data.safetyItems` are the shelf AS IT
+   * STANDS TODAY, already net of everything handed out. Replaying the
+   * issues through the normal path would take the same helmets off the
+   * shelf a second time.
+   *
+   * One man is deliberately given the same item twice inside the reuse
+   * window, so `earlyReissue` has a true case to show and the "صرف
+   * مبكر" filter is not permanently empty.
+   */
+  const issueNames = Object.keys(itemByName);
+  const issueStaff = Object.values(userByCode).filter((u) => u.status === 'active').slice(0, 6);
+  if (issueNames.length && issueStaff.length) {
+    const issues = [];
+    issueStaff.forEach((person, i) => {
+      const item = itemByName[issueNames[i % issueNames.length]];
+      issues.push({
+        user: person._id,
+        name: person.name,
+        item: item._id,
+        itemName: item.name,
+        quantity: 1,
+        issuedKey: time.addDays(time.dayKey(), -(14 + i * 9)),
+        project: person.projects?.[0] || undefined,
+      });
+    });
+    /* the early re-issue: the first man again, only days later */
+    if (issueStaff[0]) {
+      const item = itemByName[issueNames[0]];
+      issues.push({
+        user: issueStaff[0]._id,
+        name: issueStaff[0].name,
+        item: item._id,
+        itemName: item.name,
+        quantity: 1,
+        issuedKey: time.addDays(time.dayKey(), -3),
+        project: issueStaff[0].projects?.[0] || undefined,
+        earlyReissue: true,
+        previousIssuedKey: time.addDays(time.dayKey(), -14),
+      });
+    }
+    await SafetyIssue.insertMany(issues);
+    log(`[seed] ${issues.length} safety issues`);
+  }
+
   log(`[seed] ${data.safetyItems.length} safety items, ${data.shipments.length} shipments`);
 
   /* ---------- equipment ---------- */
@@ -331,6 +383,7 @@ async function seed({ fresh = false, quiet = false } = {}) {
               description: `حضور ${sheet.fromKey} — ${sheet.toKey} (${row.days.length} يوم)`,
               amount: row.days.length * row.dailyRate,
               kind: 'credit',
+              source: 'sheet',
               by: sheet.createdBy,
               sheet: sheet._id,
             },

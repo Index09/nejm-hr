@@ -34,7 +34,7 @@ async function main() {
   const { seed } = req('src/seed/index');
   const seeded = await seed({ fresh: true, quiet: true });
   section('seed');
-  check('users seeded', seeded.users === 15, `got ${seeded.users}`);
+  check('users seeded', seeded.users === 16, `got ${seeded.users}`);
   check('sites seeded', seeded.projects === 5, `got ${seeded.projects}`);
 
   /* ---- boot the real express app ----
@@ -47,14 +47,18 @@ async function main() {
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${PORT}/api/v1`;
 
-  const call = async (method, url, { token, body } = {}) => {
+  const call = async (method, url, { token, body, form } = {}) => {
     const res = await fetch(base + url, {
       method,
       headers: {
-        'Content-Type': 'application/json',
+        /* No Content-Type for form-data on purpose: fetch has to set it
+           itself, because only it knows the multipart boundary. Setting
+           it here would send a boundary-less header and multer would
+           find no fields at all. */
+        ...(form ? {} : { 'Content-Type': 'application/json' }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: form || (body ? JSON.stringify(body) : undefined),
     });
     return { status: res.status, json: await res.json().catch(() => ({})) };
   };
@@ -90,6 +94,7 @@ async function main() {
     pm: '1015000150',
     engineer: '2298345521',
     hr: '1122311000',
+    hrAssistant: '1122312000',  // same hr role, field rules of her own
     finance: '1065502194',
     guard: '1087745210',      // employee, night shift, Rayan tower
     electrician: '2311904476', // employee, morning shift, Waha + Rayan
@@ -97,7 +102,8 @@ async function main() {
     const r = await call('POST', '/auth/login', { body: { identifier: id, password: PW } });
     tokens[name] = r.json.data?.token;
   }
-  check('all seven demo accounts signed in', Object.values(tokens).every(Boolean));
+  check('every demo account signed in', Object.values(tokens).every(Boolean),
+    Object.entries(tokens).filter(([, t]) => !t).map(([n]) => n).join(', '));
 
   /* ================= THE SEEDED APPROVALS INBOX ================= */
   /* The seeder puts requests at every stage of the chains. If a chain or a
@@ -528,6 +534,126 @@ async function main() {
   const summary = await call('GET', `/attendance/summary?day=${time.addDays(nowKey, -1)}`, { token: tokens.owner });
   check('summary returns counters', typeof summary.json.data?.present === 'number');
 
+  /* `dayKey` is what every other route calls this, and what the clients send.
+     This one read only `day`, so `?dayKey=` was ignored and the list answered
+     for TODAY with a 200 on it — a wrong answer nobody can see is wrong. */
+  const yesterday = time.addDays(nowKey, -1);
+  const byDay = await call('GET', `/attendance/board?day=${yesterday}`, { token: tokens.owner });
+  const byDayKey = await call('GET', `/attendance/board?dayKey=${yesterday}`, { token: tokens.owner });
+  check('the board answers to `dayKey`, not only to `day`',
+    byDayKey.json.data?.pagination?.total === byDay.json.data?.pagination?.total,
+    `day=${byDay.json.data?.pagination?.total} dayKey=${byDayKey.json.data?.pagination?.total}`);
+  check('and it is really that day, not today dressed up',
+    (byDayKey.json.data?.items || []).every((r) => r.dayKey === yesterday || !r.dayKey),
+    JSON.stringify((byDayKey.json.data?.items || [])[0]?.dayKey));
+
+  /* The two checks above compare totals, and the board lists the whole
+     staff whichever day you ask for — so they would both pass with the
+     parameter ignored. This one cannot: a day nobody worked has nobody
+     punched in on it. */
+  const longAgo = await call('GET', `/attendance/board?dayKey=${time.addDays(nowKey, -400)}`,
+    { token: tokens.owner });
+  const punchedThen = (longAgo.json.data?.items || []).filter((r) => r.checkIn).length;
+  const punchedYesterday = (byDayKey.json.data?.items || []).filter((r) => r.checkIn).length;
+  check('`dayKey` really moves the board, it is not today dressed up',
+    punchedThen === 0 && punchedYesterday > 0,
+    `400 days ago=${punchedThen} yesterday=${punchedYesterday}`);
+
+  section('the board says where each man works, and can be searched');
+  {
+    const all = await call('GET', `/attendance/board?dayKey=${yesterday}`, { token: tokens.owner });
+    const items = all.json.data.items;
+
+    /* the point of the change: the column used to be blank for anybody
+       who had not punched — which is exactly who a supervisor is chasing */
+    const notPunched = items.filter((r) => !r.checkIn);
+    check('a man who has not punched still shows the site he works at',
+      notPunched.length > 0 && notPunched.every((r) => r.project),
+      JSON.stringify(notPunched.slice(0, 2).map((r) => ({ n: r.user.name, p: r.project }))));
+    check('and the row says whether that is where he punched or where he belongs',
+      notPunched.every((r) => r.projectSource === 'assigned')
+      && items.filter((r) => r.checkIn && r.project).every((r) => r.projectSource === 'punch'),
+      JSON.stringify(items.slice(0, 3).map((r) => r.projectSource)));
+    check('the site carries its id, so the column can be clicked through',
+      items.filter((r) => r.project).every((r) => r.projectId),
+      JSON.stringify(items.find((r) => r.project) || {}).slice(0, 140));
+    check('a man on several sites lists them all rather than picking quietly',
+      items.every((r) => Array.isArray(r.projects)
+        && (!r.project || r.projects.length > 0 || r.projectSource === 'punch')),
+      JSON.stringify(items[0]?.projects));
+
+    /* search, over every column the board draws */
+    const who = items.find((r) => r.user.name);
+    const byName = await call(
+      `GET`,
+      `/attendance/board?dayKey=${yesterday}&search=${encodeURIComponent(who.user.name.split(' ')[0])}`,
+      { token: tokens.owner }
+    );
+    check('the board can be searched by name',
+      byName.json.data.pagination.total > 0
+      && byName.json.data.pagination.total < all.json.data.pagination.total,
+      `${byName.json.data?.pagination?.total} of ${all.json.data?.pagination?.total}`);
+
+    const byCode = await call('GET',
+      `/attendance/board?dayKey=${yesterday}&search=${encodeURIComponent(who.user.code)}`,
+      { token: tokens.owner });
+    check('and by employee code', byCode.json.data.pagination.total >= 1,
+      String(byCode.json.data?.pagination?.total));
+
+    const site = items.find((r) => r.project)?.project;
+    const bySite = await call('GET',
+      `/attendance/board?dayKey=${yesterday}&search=${encodeURIComponent(site)}`,
+      { token: tokens.owner });
+    check('and by the site he works at',
+      bySite.json.data.pagination.total > 0
+      && bySite.json.data.items.every((r) => r.project === site
+        || r.projects.some((p) => p.name === site)),
+      `${site} -> ${bySite.json.data?.pagination?.total}`);
+
+    const byStatus = await call('GET', `/attendance/board?dayKey=${yesterday}&search=absent`,
+      { token: tokens.owner });
+    check('and by the status printed in the column',
+      byStatus.json.data.items.every((r) => r.status === 'absent'),
+      JSON.stringify(byStatus.json.data.items.slice(0, 3).map((r) => r.status)));
+
+    const byQ = await call('GET',
+      `/attendance/board?dayKey=${yesterday}&q=${encodeURIComponent(who.user.code)}`,
+      { token: tokens.owner });
+    check('`q` is the same box as `search` here too',
+      byQ.json.data.pagination.total === byCode.json.data.pagination.total,
+      `q=${byQ.json.data?.pagination?.total} search=${byCode.json.data?.pagination?.total}`);
+
+    const bracket = await call('GET', `/attendance/board?dayKey=${yesterday}&search=%28`,
+      { token: tokens.owner });
+    check('a stray bracket is searched for, not executed',
+      bracket.status === 200, `${bracket.status} ${bracket.json?.code || ''}`);
+
+    const nothing = await call('GET',
+      `/attendance/board?dayKey=${yesterday}&search=zzzznotaperson`, { token: tokens.owner });
+    check('a search that matches nobody says so plainly',
+      nothing.status === 200 && nothing.json.data.pagination.total === 0
+      && nothing.json.data.meta.staff > 0,
+      JSON.stringify(nothing.json.data?.meta));
+
+    /* search narrows, it does not replace the other filters */
+    const both = await call('GET',
+      `/attendance/board?dayKey=${yesterday}&status=absent&search=${encodeURIComponent(site)}`,
+      { token: tokens.owner });
+    check('search and the status filter narrow together, not against each other',
+      both.json.data.items.every((r) => r.status === 'absent'
+        && (r.project === site || r.projects.some((p) => p.name === site))),
+      JSON.stringify(both.json.data.items.slice(0, 2).map((r) => [r.status, r.project])));
+  }
+
+  const anyUser = board.json.data?.items?.[0]?.user?._id || board.json.data?.items?.[0]?.user;
+  if (anyUser) {
+    const byUserId = await call('GET', `/attendance?dayKey=${yesterday}&userId=${anyUser}`, { token: tokens.owner });
+    const byUser = await call('GET', `/attendance?day=${yesterday}&user=${anyUser}`, { token: tokens.owner });
+    check('`userId` narrows the records the same way `user` does',
+      byUserId.json.data?.pagination?.total === byUser.json.data?.pagination?.total,
+      `userId=${byUserId.json.data?.pagination?.total} user=${byUser.json.data?.pagination?.total}`);
+  }
+
   /* ---- notifications ---- */
   section('notifications');
   const notifs = await call('GET', '/me/notifications', { token: tokens.electrician });
@@ -635,7 +761,20 @@ async function main() {
 
   /* ---- extras: the same man cannot be paid twice for one day ---- */
   section('extras — duplicate detection per person per day');
-  const extraDay = time.addDays(nowKey, -3);
+  /*
+   * A recent day that NO seeded extras sheet already uses.
+   *
+   * This was `nowKey - 3` flat, which quietly collided with the seeded
+   * EX-0004 (a fixed `2026-12-11`) the day the calendar reached the
+   * 14th — the suite then failed with EXTRA_DUPLICATE on a date nobody
+   * had touched. A test day computed from today must not be allowed to
+   * walk onto a date written into the seed.
+   */
+  const takenDays = new Set(
+    (await req('src/models/Extra').find().select('dayKey').lean()).map((e) => e.dayKey)
+  );
+  let extraDay = time.addDays(nowKey, -3);
+  while (takenDays.has(extraDay)) extraDay = time.addDays(extraDay, -1);
   const electricianId = String(seeded.userByCode['EMP-1107']?._id || '');
 
   const extra = await call('POST', '/extras', {
@@ -1532,7 +1671,19 @@ async function main() {
       check('and the record itself holds it, instead of null',
         Boolean(rec?.checkIn?.photo?.url), JSON.stringify(rec?.checkIn?.photo));
     } else {
-      check('the night guard can punch in', false, JSON.stringify(inn.json).slice(0, 160));
+      /* The guard is on a night shift, so whether he may punch at all
+         depends on the hour this suite happens to run at. Being turned away
+         outside his window — or on his rest day — is the gate working, not
+         a failure; what must never happen is the server refusing him for a
+         reason it cannot name. */
+      const EXPECTED = ['OUTSIDE_PUNCH_WINDOW', 'OFF_DAY', 'ALREADY_CHECKED_IN'];
+      check('a punch outside the window is refused with a reason the app can show',
+        EXPECTED.includes(inn.json.code) && Array.isArray(inn.json.errors),
+        `${inn.status} ${inn.json.code}`);
+      check('and the refusal lists the checks it ran, passed and failed',
+        (inn.json.errors || []).some((e) => e.passed === false)
+        || inn.json.code === 'ALREADY_CHECKED_IN',
+        JSON.stringify(inn.json.errors || []).slice(0, 160));
     }
   }
 
@@ -1653,6 +1804,64 @@ async function main() {
     check('a man already signed in elsewhere is flagged, with where and when',
       rentals.json.data.items.every((w) => !w.dupDate || Boolean(w.dupSite)));
 
+    /* taking a man on at the gate */
+    const iqama = `29${Date.now()}`.slice(0, 10);
+    const hired = await call('POST', '/me/rentals', {
+      token: tokens.engineer,
+      body: {
+        projectId: siteId,
+        name: 'عبد الرحمن داود',
+        job: 'حداد',
+        dailyRate: 140,
+        nationality: 'سوداني',
+        iqama,
+        phone: '+966 55 000 1122',
+        supplier: 'مؤسسة الإمداد',
+      },
+    });
+    check('a hired man can be taken on from the phone',
+      hired.status === 201 && /^AP-/.test(hired.json.data?.code || ''),
+      JSON.stringify(hired.json).slice(0, 200));
+    /* He starts ACTIVE, not pending. The man is at the gate and the engineer
+       needs him on a sheet today; the appointment request is raised in the
+       same call and signed after the fact, so the paperwork catches up with
+       the site rather than the site waiting on the paperwork. */
+    check('he starts working at once, with a code of his own',
+      hired.json.data?.worker?.status === 'active' && Boolean(hired.json.data?.worker?.code),
+      JSON.stringify(hired.json.data?.worker));
+    check('and the appointment is raised in the same call, still to be signed',
+      /^AP-/.test(hired.json.data?.code || '') && hired.json.data?.request?.status === 'pending',
+      JSON.stringify({ code: hired.json.data?.code, status: hired.json.data?.request?.status }));
+
+    const again = await call('POST', '/me/rentals', {
+      token: tokens.engineer,
+      body: { projectId: siteId, name: 'نفس الرجل', job: 'حداد', dailyRate: 140, iqama },
+    });
+    check('the same iqama cannot be taken on twice',
+      again.status === 409 && again.json.code === 'WORKER_EXISTS',
+      `${again.status} ${again.json.code}`);
+
+    const elsewhere = await call('POST', '/me/rentals', {
+      token: tokens.engineer,
+      body: { projectId: '0'.repeat(24), name: 'رجل', job: 'عامل', dailyRate: 100 },
+    });
+    check('he cannot be put on a site that is not the engineer’s',
+      elsewhere.status === 403 && elsewhere.json.code === 'PROJECT_NOT_YOURS',
+      `${elsewhere.status} ${elsewhere.json.code}`);
+
+    const free = await call('POST', '/me/rentals', {
+      token: tokens.engineer,
+      body: { projectId: siteId, name: 'بلا أجر', job: 'عامل' },
+    });
+    check('a man with no daily rate is refused — the sheet would have nothing to freeze',
+      free.status >= 400 && free.status < 500, `${free.status} ${free.json.code}`);
+
+    const back = await call('GET', `/me/rentals?projectId=${siteId}`, { token: tokens.engineer });
+    check('the new man is on the site list straight away, ready for a sheet',
+      back.json.data.items.some((w) => w.code === hired.json.data?.worker?.code
+        && w.status === 'active'),
+      JSON.stringify(back.json.data.items.map((w) => `${w.code}:${w.status}`)));
+
     const alive = rentals.json.data.items.find((w) => w.status === 'active');
     if (alive) {
       const sheet = await call('POST', '/me/rentals/attendance', {
@@ -1692,11 +1901,24 @@ async function main() {
     const spare = eq.json.data.items.find((e) => !e.projectId && !e.down);
     if (spare) {
       const moved = await call('POST', '/me/equipment/assign', {
-        token: tokens.engineer, body: { projectId: siteId, from: '2026-12-05', ids: [spare.id] },
+        token: tokens.engineer,
+        body: { projectId: siteId, from: '2026-12-05', fromTime: '07:30', ids: [spare.id] },
       });
       check('a machine can be brought onto the site',
         moved.status === 201 && moved.json.data.moved.length === 1,
         JSON.stringify(moved.json.data).slice(0, 160));
+
+      /* ---- the hour it arrived, not only the day ---- */
+      check('the hour it arrived is kept alongside the day',
+        moved.json.data.fromKey === '2026-12-05'
+        && String(moved.json.data.fromAt).startsWith('2026-12-05T04:30'),
+        JSON.stringify({ k: moved.json.data.fromKey, at: moved.json.data.fromAt }));
+
+      const listed = await call('GET', '/me/equipment', { token: tokens.engineer });
+      const mine = listed.json.data.items.find((e) => e.id === spare.id);
+      check('and the phone gets it back, ready to show',
+        mine.from === '2026-12-05' && mine.fromTime === '07:30',
+        JSON.stringify({ from: mine.from, fromTime: mine.fromTime }));
 
       const again = await call('POST', '/me/equipment/assign', {
         token: tokens.engineer, body: { projectId: siteId, from: '2026-12-05', ids: [spare.id] },
@@ -1716,10 +1938,25 @@ async function main() {
       });
       check('and the repair closes it', fixed.status === 200 && fixed.json.data.down === false);
 
-      const back = await call('POST', `/me/equipment/${spare.id}/release`, { token: tokens.engineer });
+      /* an hour before it arrived is somebody in the wrong box, not a stay */
+      const backwards = await call('POST', `/me/equipment/${spare.id}/release`, {
+        token: tokens.engineer, body: { toKey: '2026-12-05', toTime: '06:00' },
+      });
+      check('it cannot be released at an hour before it arrived',
+        backwards.status === 400 && backwards.json.code === 'BAD_RANGE',
+        `${backwards.status} ${backwards.json.code}`);
+
+      const back = await call('POST', `/me/equipment/${spare.id}/release`, {
+        token: tokens.engineer, body: { toKey: '2026-12-08', toTime: '16:00' },
+      });
       check('releasing it closes the stay and counts the days',
         back.status === 200 && typeof back.json.data.days === 'number',
         JSON.stringify(back.json.data).slice(0, 120));
+      check('the days are what it is billed, both ends counted',
+        back.json.data.days === 4, String(back.json.data.days));
+      check('and the hours are reported too, without touching the billing',
+        back.json.data.hours === 80.5,
+        JSON.stringify({ days: back.json.data.days, hours: back.json.data.hours }));
     }
   }
 
@@ -1896,6 +2133,17 @@ async function main() {
     check('and says nothing for an item that has neither',
       mask?.variantLabel === null && mask.variantOptions.length === 0,
       JSON.stringify({ label: mask?.variantLabel, options: mask?.variantOptions }));
+
+    /* the rest of the shelf — coveralls, harnesses, welding kit, ear defence */
+    const coverall = cat.json.data.items.find((i) => i.name === 'بدلة عمل');
+    const plugs = cat.json.data.items.find((i) => i.name === 'سدادات أذن');
+    check('the whole shelf is stocked, not only the first six lines',
+      cat.json.data.items.length >= 16, `${cat.json.data.items.length} items`);
+    check('a coverall is picked by a letter size, a boot by a number',
+      coverall?.variantLabel === 'المقاس' && coverall.variantOptions.includes('XL'),
+      JSON.stringify({ label: coverall?.variantLabel, options: coverall?.variantOptions }));
+    check('something disposable can be drawn again within the week',
+      plugs?.reissueDays === 7, String(plugs?.reissueDays));
 
     const mates = (await call('GET', '/me/team', { token: tokens.engineer })).json.data.items;
 
@@ -2139,6 +2387,735 @@ async function main() {
     }
   }
 
+
+  /* ================= FIELD ACCESS, ROLE BY ROLE =================
+     A role's say in which fields its people see is its \`employees:col:…\`
+     permission keys — the same list the module actions live in, because
+     that is what the rules grid writes. There is no second map on the role
+     to drift out of step with it.
+
+     The per-PERSON exception is a map on the user document, and it is the
+     only way two people holding one role differ. ريم and هدى are both
+     \`hr\`, with identical permissions. */
+  section('field access is a column key on the role');
+  {
+    const anyone = (await call('GET', '/users?page=1', { token: tokens.hr }))
+      .json.data.items.find((u) => u.salary > 0);
+
+    /* ---- the role's columns ---- */
+    const hrRules = await call('GET', '/roles/hr/field-rules', { token: tokens.owner });
+    check('a role can be asked what its columns work out to',
+      hrRules.status === 200 && hrRules.json.data.fieldRules.salary === 'write',
+      JSON.stringify(hrRules.json.data?.fieldRules?.salary));
+    check('and it says where that came from — the keys, not a stored map',
+      hrRules.json.data.columns.mode === 'all'
+      && hrRules.json.data.columns.keys.includes('employees:col:*'),
+      JSON.stringify(hrRules.json.data?.columns?.keys));
+
+    const finRules = await call('GET', '/roles/finance/field-rules', { token: tokens.owner });
+    check('a role given a column list gets only those columns',
+      finRules.json.data.columns.mode === 'listed'
+      && finRules.json.data.fieldRules.salary === 'read'
+      && finRules.json.data.fieldRules.notes === 'hidden',
+      JSON.stringify({ salary: finRules.json.data?.fieldRules?.salary, notes: finRules.json.data?.fieldRules?.notes }));
+    check('the short names the grid writes resolve to real fields',
+      finRules.json.data.columns.matched.includes('iqamaNumber')
+      && finRules.json.data.columns.matched.includes('nationalId'),
+      JSON.stringify(finRules.json.data?.columns?.matched));
+
+    const finance = await call('GET', '/users/' + anyone._id, { token: tokens.finance });
+    check('finance sees the money but not the staff file',
+      finance.json.data.user.salary > 0 && !('notes' in finance.json.data.user),
+      JSON.stringify(Object.keys(finance.json.data?.user || {}).filter((k) => /notes|salary/.test(k))));
+    check('a column nobody granted is absent, not null',
+      !('supplierNotes' in finance.json.data.user) && !('team' in finance.json.data.user));
+
+    /* ---- the person's exception on top ---- */
+    const full = await call('GET', '/users/' + anyone._id, { token: tokens.hr });
+    const cut = await call('GET', '/users/' + anyone._id, { token: tokens.hrAssistant });
+    check('the HR officer sees the salary', full.json.data.user.salary > 0);
+    check('the HR coordinator on the same role does not',
+      !('salary' in cut.json.data.user),
+      JSON.stringify(Object.keys(cut.json.data?.user || {}).filter((k) => /salary|pay/.test(k))));
+    check('the response names what was taken out, so the form knows',
+      cut.json.data.fields.hidden.includes('salary'),
+      JSON.stringify(cut.json.data?.fields?.hidden));
+
+    const list = await call('GET', '/users?page=1', { token: tokens.hrAssistant });
+    check('the list is cut the same way as the record',
+      list.json.data.items.every((u) => !('salary' in u)));
+
+    const pay = await call('PATCH', '/users/' + anyone._id, {
+      token: tokens.hrAssistant, body: { salary: 99999 },
+    });
+    check('she cannot write a field she cannot see',
+      pay.status === 403 && pay.json.code === 'FIELD_FORBIDDEN', pay.status + ' ' + pay.json.code);
+
+    const note = await call('POST', '/users/' + anyone._id + '/notes', {
+      token: tokens.hrAssistant, body: { text: 'ملاحظة' },
+    });
+    check('the staff file is closed to her too', note.status === 403, String(note.status));
+
+    const boss = await call('GET', '/users/' + anyone._id, { token: tokens.owner });
+    check('the owner sees every field whatever the keys say',
+      boss.json.data.user.salary > 0 && boss.json.data.fields.hidden.length === 0);
+
+    const me = await call('GET', '/auth/me', { token: tokens.hrAssistant });
+    check('sign-in carries the levels and the reports',
+      me.json.data.userFields.salary === 'hidden'
+      && Array.isArray(me.json.data.reports),
+      JSON.stringify({ salary: me.json.data?.userFields?.salary, reports: me.json.data?.reports }));
+
+    /* ---- the grid writes columns through /permissions ---- */
+    const base = (await call('GET', '/roles/hr', { token: tokens.owner })).json.data.role.permissions;
+
+    const narrowed = await call('PUT', '/roles/hr/permissions', {
+      token: tokens.owner,
+      body: { permissions: base.filter((p) => p !== 'employees:col:*')
+        .concat(['employees:col:code', 'employees:col:name', 'employees:col:phone']) },
+    });
+    check('a column key is stored, not rejected as an unknown permission',
+      narrowed.status === 200
+      && narrowed.json.data.role.columns.includes('employees:col:phone'),
+      narrowed.status + ' ' + JSON.stringify(narrowed.json.errors || narrowed.json.data?.role?.columns));
+    check('the reply says what the new keys work out to',
+      narrowed.json.data.fieldRules.salary === 'hidden'
+      && narrowed.json.data.fieldRules.phone === 'write',
+      JSON.stringify(narrowed.json.data?.fieldRules));
+
+    const nowCut = await call('GET', '/users/' + anyone._id, { token: tokens.hr });
+    check('and it binds the officer on the very next request, with no new token',
+      !('salary' in nowCut.json.data.user) && Boolean(nowCut.json.data.user.phone),
+      JSON.stringify(Object.keys(nowCut.json.data?.user || {})));
+    check('a locked column is never hidden, even when the grid leaves it out',
+      Boolean(nowCut.json.data.user.name && nowCut.json.data.user.code
+        && nowCut.json.data.user.status),
+      JSON.stringify(nowCut.json.data?.user?.name));
+
+    const typo = await call('PUT', '/roles/hr/permissions', {
+      token: tokens.owner,
+      body: { permissions: base.concat(['employees:col:iqama_no_oops']) },
+    });
+    check('a column name the server never heard of is kept, not refused',
+      typo.status === 200, typo.status + ' ' + JSON.stringify(typo.json.errors || ''));
+    check('but it is named back, so a typo in the grid is not silent',
+      typo.json.data.unmatchedColumns.includes('iqama_no_oops'),
+      JSON.stringify(typo.json.data?.unmatchedColumns));
+
+    const rep = await call('PUT', '/roles/hr/permissions', {
+      token: tokens.owner, body: { permissions: base.concat(['reports:amount:view']) },
+    });
+    check('a report key is stored and reported back on the card',
+      rep.status === 200 && rep.json.data.role.reports.includes('reports:amount:view'),
+      JSON.stringify(rep.json.data?.role?.reports));
+
+    const junk = await call('PUT', '/roles/hr/permissions', {
+      token: tokens.owner, body: { permissions: ['not_a_module:fly'] },
+    });
+    check('a module action that is not real is still refused',
+      junk.status === 422, junk.status + ' ' + junk.json.code);
+
+    await call('PUT', '/roles/hr/permissions', { token: tokens.owner, body: { permissions: base } });
+    check('putting the keys back restores what HR sees',
+      (await call('GET', '/users/' + anyone._id, { token: tokens.hr })).json.data.user.salary > 0);
+  }
+
+  /* ================= ROLE CARDS ================= */
+  section('a role card can be made, filled, listed and taken away');
+  {
+    const made = await call('POST', '/roles', {
+      token: tokens.owner,
+      body: {
+        key: 'hr_assistant',
+        name: 'مساعد موارد بشرية',
+        nameEn: 'HR assistant',
+        color: '#2f6bff',
+        permissions: ['dashboard:view', 'employees:view', 'employees:col:code',
+          'employees:col:name', 'employees:col:phone', 'reports:attendance:view'],
+      },
+    });
+    check('a new card can be created', made.status === 201 && made.json.data.role.key === 'hr_assistant',
+      made.status + ' ' + JSON.stringify(made.json.errors || made.json.message));
+    check('and it comes back with its columns and reports split out',
+      made.json.data.role.columns.length === 3 && made.json.data.role.reports.length === 1,
+      JSON.stringify({ c: made.json.data?.role?.columns, r: made.json.data?.role?.reports }));
+
+    const twice = await call('POST', '/roles', {
+      token: tokens.owner, body: { key: 'hr_assistant', name: 'مرة أخرى' },
+    });
+    check('the same key cannot be taken twice',
+      twice.status === 409 && twice.json.code === 'ROLE_EXISTS', twice.status + ' ' + twice.json.code);
+
+    const bad = await call('POST', '/roles', {
+      token: tokens.owner, body: { key: 'Not A Key!', name: 'لا' },
+    });
+    check('a key that is not a slug is refused', bad.status >= 400 && bad.status < 500,
+      bad.status + ' ' + bad.json.code);
+
+    const inList = await call('GET', '/roles', { token: tokens.owner });
+    check('it shows up on the rules screen with the rest',
+      inList.json.data.roles.some((r) => r.key === 'hr_assistant'),
+      JSON.stringify(inList.json.data.roles.map((r) => r.key)));
+    check('every card carries the field levels its columns work out to',
+      inList.json.data.roles.every((r) => r.fieldRules && typeof r.fieldRules.name === 'string'),
+      JSON.stringify(Object.keys(inList.json.data.roles[0].fieldRules || {}).length));
+
+    /* a new role must be assignable at once, or the card is decoration */
+    const victim = (await call('GET', '/users?page=1', { token: tokens.owner }))
+      .json.data.items.find((u) => u.role === 'employee');
+    const moved = await call('PATCH', '/users/' + victim._id, {
+      token: tokens.owner, body: { role: 'hr_assistant' },
+    });
+    check('somebody can be put on a role that did not exist at boot',
+      moved.status === 200 && moved.json.data.user.role === 'hr_assistant',
+      moved.status + ' ' + JSON.stringify(moved.json.errors || moved.json.data?.user?.role));
+
+    const nobody = await call('PATCH', '/users/' + victim._id, {
+      token: tokens.owner, body: { role: 'wizard' },
+    });
+    check('but not on one that does not exist',
+      nobody.status === 400 && nobody.json.code === 'BAD_ROLE',
+      nobody.status + ' ' + nobody.json.code);
+
+    const holders = await call('GET', '/roles/hr_assistant/users', { token: tokens.owner });
+    check('the card can list the people on it, not just count them',
+      holders.status === 200 && holders.json.data.items.length === 1
+      && holders.json.data.items[0]._id === victim._id,
+      JSON.stringify(holders.json.data?.items?.map((u) => u.code)));
+    check('and it flags the ones carrying exceptions of their own',
+      typeof holders.json.data.meta.withOwnFieldRules === 'number',
+      JSON.stringify(holders.json.data?.meta));
+
+    const busy = await call('DELETE', '/roles/hr_assistant', { token: tokens.owner });
+    check('a card with people on it is not deleted out from under them',
+      busy.status === 409 && busy.json.code === 'ROLE_IN_USE',
+      busy.status + ' ' + busy.json.code);
+
+    const gone = await call('DELETE', '/roles/hr_assistant?moveTo=employee', { token: tokens.owner });
+    check('moving them and deleting it is one call',
+      gone.status === 200 && gone.json.data.moved === 1,
+      gone.status + ' ' + JSON.stringify(gone.json.data));
+    check('and the man is back on a role that exists',
+      (await call('GET', '/users/' + victim._id, { token: tokens.owner }))
+        .json.data.user.role === 'employee');
+
+    const seeded = await call('DELETE', '/roles/hr', { token: tokens.owner });
+    check('a seeded card cannot be deleted at all',
+      seeded.status === 400 && seeded.json.code === 'ROLE_PROTECTED',
+      seeded.status + ' ' + seeded.json.code);
+
+    const notYours = await call('POST', '/roles', {
+      token: tokens.hr, body: { key: 'sneaky', name: 'لا' },
+    });
+    check('making a card needs roles:create',
+      notYours.status === 403 && notYours.json.code === 'PERMISSION_DENIED',
+      notYours.status + ' ' + notYours.json.code);
+  }
+
+  /* ================= REPORTS ================= */
+  section('a report is gated by the server, not by the menu');
+  {
+    const { roleCanReport, reportsOf } = require('../src/utils/permissions');
+
+    /* The report's key IS its permission, so these are the real keys from
+       the catalogue, not names invented for the test. */
+    check('finance may pull the money it pays out',
+      await roleCanReport('finance', 'extras'));
+    check('HR may not', !(await roleCanReport('hr', 'extras')));
+    check('HR may pull the ones it was given',
+      await roleCanReport('hr', 'attendance-daily'));
+    check('and finance may not pull those', !(await roleCanReport('finance', 'attendance-daily')));
+    check('the owner may pull anything, named or not',
+      await roleCanReport('owner', 'a_report_nobody_has_written_yet'));
+    check('a plain employee may pull nothing',
+      !(await roleCanReport('employee', 'attendance-daily')));
+    check('a module action is not a report — employees:* grants no report',
+      !(await roleCanReport('pm', 'extras')));
+
+    check('the session says which reports to draw in the menu',
+      (await reportsOf('finance')).includes('reports:extras:view'),
+      JSON.stringify(await reportsOf('finance')));
+    check('and the owner gets the wildcard rather than a list',
+      JSON.stringify(await reportsOf('owner')) === '["*"]');
+
+    const { permitReport } = require('../src/middlewares/auth');
+    const runGate = (role, report) => new Promise((resolve) => {
+      permitReport(report)({ user: { role }, params: {} }, {}, (err) => resolve(err || null));
+    });
+    check('the gate lets the right role through', (await runGate('finance', 'extras')) === null);
+    const blocked = await runGate('hr', 'extras');
+    check('and refuses the wrong one with a reason a client can read',
+      blocked && blocked.status === 403 && blocked.code === 'REPORT_DENIED',
+      JSON.stringify({ status: blocked && blocked.status, code: blocked && blocked.code }));
+  }
+
+  /* ================= THE REPORTS THEMSELVES ================= */
+  section('every report answers, and answers only to who may ask');
+  {
+    const { REPORTS } = require('../src/config/reports');
+
+    const cat = await call('GET', '/reports', { token: tokens.owner });
+    check('the catalogue is grouped the way the screen draws it',
+      cat.status === 200 && cat.json.data.groups.length === 6,
+      `${cat.status} ${cat.json.data?.groups?.length}`);
+    check('and the owner is offered every report there is',
+      cat.json.data.groups.reduce((n, g) => n + g.reports.length, 0) === REPORTS.length,
+      JSON.stringify(cat.json.data.groups.map((g) => `${g.key}:${g.reports.length}`)));
+    check('each card carries its columns, so the table can be drawn empty',
+      cat.json.data.groups[0].reports[0].columns.length > 0);
+
+    /* every report runs, has the width it promised, and never leaks a null */
+    let ran = 0; const broken = [];
+    for (const r of REPORTS) {
+      const res = await call('GET', `/reports/${r.key}`, { token: tokens.owner });
+      if (res.status !== 200) { broken.push(`${r.key}:${res.status}`); continue; }
+      const d = res.json.data;
+      const wrong = (d.rows || []).find((row) => row.length !== r.columns.length);
+      const nullish = (d.rows || []).find((row) => row.some((c) => c === null || c === undefined));
+      if (wrong) broken.push(`${r.key}:width`);
+      else if (nullish) broken.push(`${r.key}:null`);
+      else ran++;
+    }
+    check(`all ${REPORTS.length} reports run and match their own columns`,
+      ran === REPORTS.length, JSON.stringify(broken));
+
+    const daily = await call('GET', '/reports/attendance-daily', { token: tokens.owner });
+    check('a report answers with columns and plain rows, not html',
+      Array.isArray(daily.json.data.columns) && Array.isArray(daily.json.data.rows)
+      && daily.json.data.rows.every((r) => r.every((c) => typeof c !== 'object')),
+      JSON.stringify(daily.json.data.rows[0]));
+    check('and says how many rows it found',
+      daily.json.data.count === daily.json.data.rows.length);
+
+    const late = await call('GET', '/reports/attendance-late', { token: tokens.owner });
+    check('a report that nominates a total gets one summed for it',
+      late.json.data.totals && typeof late.json.data.totals.late === 'number',
+      JSON.stringify(late.json.data.totals));
+    check('and the total is the column, not a guess',
+      late.json.data.totals.late
+        === late.json.data.rows.reduce((a, r) => a + r[4], 0));
+
+    const narrow = await call('GET', '/reports/attendance-daily?from=2026-12-01&to=2026-12-31',
+      { token: tokens.owner });
+    const wide = await call('GET', '/reports/attendance-daily?from=2026-01-01&to=2026-12-31',
+      { token: tokens.owner });
+    check('a date range narrows the answer',
+      narrow.json.data.rows.length <= wide.json.data.rows.length
+      && narrow.json.data.filters.from === '2026-12-01',
+      `${narrow.json.data.rows.length} <= ${wide.json.data.rows.length}`);
+    check('every row of a ranged report really is inside the range',
+      narrow.json.data.rows.every((r) => r[3] >= '2026-12-01' && r[3] <= '2026-12-31'),
+      JSON.stringify(narrow.json.data.rows.map((r) => r[3])));
+
+    const backwards = await call('GET', '/reports/attendance-daily?from=2026-12-31&to=2026-12-01',
+      { token: tokens.owner });
+    check('a range entered backwards is read the right way round, not left empty',
+      backwards.json.data.filters.from === '2026-12-01'
+      && backwards.json.data.filters.to === '2026-12-31',
+      JSON.stringify(backwards.json.data.filters));
+
+    const junk = await call('GET', '/reports/attendance-daily?from=yesterday', { token: tokens.owner });
+    check('a date that is not a date is ignored rather than throwing',
+      junk.status === 200 && junk.json.data.filters.from === null,
+      `${junk.status} ${JSON.stringify(junk.json.data?.filters)}`);
+
+    const site = (await call('GET', '/projects?page=1', { token: tokens.owner }))
+      .json.data.items[0];
+    const bySite = await call('GET', `/reports/rental-workers?projectId=${site._id}`,
+      { token: tokens.owner });
+    check('a site filter is honoured',
+      bySite.status === 200 && bySite.json.data.rows.every((r) => r[3] === site.name),
+      JSON.stringify(bySite.json.data.rows.map((r) => r[3])));
+
+    /* the gate, over the wire this time */
+    const allowed = await call('GET', '/reports/attendance-daily', { token: tokens.hr });
+    check('HR may pull the report it was granted', allowed.status === 200, String(allowed.status));
+    const refused = await call('GET', '/reports/extras', { token: tokens.hr });
+    check('and is refused the one it was not, by the server',
+      refused.status === 403 && refused.json.code === 'REPORT_DENIED',
+      `${refused.status} ${refused.json.code}`);
+
+    const hrCat = await call('GET', '/reports', { token: tokens.hr });
+    const hrKeys = hrCat.json.data.groups.flatMap((g) => g.reports.map((r) => r.key));
+    check('the menu offers HR only what HR may actually pull',
+      hrKeys.includes('attendance-daily') && !hrKeys.includes('extras'),
+      JSON.stringify(hrKeys));
+    check('and the rules screen still sees the whole catalogue to tick',
+      hrCat.json.data.all.length === REPORTS.length);
+
+    const missing = await call('GET', '/reports/no-such-report', { token: tokens.owner });
+    check('a report that does not exist is 404, not 403',
+      missing.status === 404 && missing.json.code === 'REPORT_NOT_FOUND',
+      `${missing.status} ${missing.json.code}`);
+
+    const nobody = await call('GET', '/reports', { token: tokens.electrician });
+    check('a plain employee cannot reach the reports screen at all',
+      nobody.status === 403, String(nobody.status));
+
+    /* a field rule reaches into the report, or it is the way around it */
+    const full = await call('GET', '/reports/employees', { token: tokens.hr });
+    const cut = await call('GET', '/reports/employees', { token: tokens.hrAssistant });
+    const payCol = full.json.data.columns.findIndex((c) => c.key === 'payType');
+    check('the HR officer sees the pay column filled',
+      full.json.data.rows.some((r) => r[payCol] !== '—'));
+    check('the coordinator who may not see pay gets it blanked in the report too',
+      cut.json.data.rows.every((r) => r[payCol] === '—'),
+      JSON.stringify(cut.json.data.rows.slice(0, 3).map((r) => r[payCol])));
+
+    const stock = await call('GET', '/reports/safety-stock', { token: tokens.finance });
+    const valueAt = stock.json.data.columns.findIndex((c) => c.key === 'value');
+    check('stock is valued at the price on the item',
+      stock.json.data.rows.every((r) => r[valueAt] === r[valueAt - 1] * r[2]),
+      JSON.stringify(stock.json.data.rows[0]));
+    check('and an item nobody has priced says so instead of costing nothing',
+      stock.json.data.rows.every((r) => r[4] > 0 || r[6] === 'بدون سعر'));
+
+    const sheets = await call('GET', '/reports/rental-sheets', { token: tokens.finance });
+    check('a rental sheet reports days worked, not the list of dates',
+      sheets.json.data.rows.every((r) => Number.isFinite(r[5]) && Number.isFinite(r[6])),
+      JSON.stringify(sheets.json.data.rows[0]));
+  }
+
+  /* ================= THE HOME SCREEN ================= */
+  section('the dashboard accounts for everybody, every day');
+  {
+    const dash = await call('GET', '/dashboard', { token: tokens.owner });
+    check('it answers', dash.status === 200, String(dash.status));
+
+    const a = dash.json.data.attendance;
+    const buckets = a.onTime + a.late + a.earlyOut + a.absent + a.leave + a.off + a.waiting;
+    /* The whole point. /attendance/summary counts attendance ROWS, so on an
+       ordinary morning nobody has punched and every tile reads zero while
+       the workforce is missing entirely. This one starts from the people. */
+    check('every person is in exactly one bucket, and they add to the workforce',
+      buckets === a.expected, `${buckets} buckets vs ${a.expected} people`);
+    check('a man who has not punched yet is waiting, never absent',
+      a.waiting >= 0 && a.absent <= a.expected);
+    check('the percentage is against those actually due in, not the payroll',
+      a.due === a.expected - a.off - a.leave, `due=${a.due} expected=${a.expected}`);
+
+    check('the sites panel never claims more people than exist',
+      dash.json.data.sites.reduce((n, s) => n + s.expected, 0) <= a.expected,
+      JSON.stringify(dash.json.data.sites.map((s) => `${s.name}:${s.expected}`)));
+    check('the workforce donut counts the suspended too',
+      dash.json.data.workforce.total
+        === dash.json.data.workforce.active + dash.json.data.workforce.onLeave
+          + dash.json.data.workforce.suspended,
+      JSON.stringify(dash.json.data.workforce));
+
+    check('the week has seven named days',
+      dash.json.data.week.length === 7 && dash.json.data.week.every((w) => w.weekDay));
+    check('a day nobody closed is a gap, not a crash to zero',
+      dash.json.data.week.every((w) => w.rate === null || (w.rate >= 0 && w.rate <= 100)),
+      JSON.stringify(dash.json.data.week.map((w) => w.rate)));
+
+    check('the approvals tile is a real count',
+      typeof dash.json.data.approvals.pending === 'number');
+    check('the rental tile carries what a day of it costs',
+      typeof dash.json.data.rental.dailyCost === 'number' && dash.json.data.rental.active >= 0,
+      JSON.stringify(dash.json.data.rental));
+    check('documents about to run out are named, soonest first',
+      dash.json.data.documents.every((d, i, l) => !i || l[i - 1].expiryKey <= d.expiryKey),
+      JSON.stringify(dash.json.data.documents.map((d) => d.expiryKey)));
+
+    const friday = await call('GET', '/dashboard?day=2026-12-11', { token: tokens.owner });
+    const f = friday.json.data.attendance;
+    /* The rest day is where the old summary was worst: no records, so it
+       reported absences for a day nobody was expected. Whoever is genuinely
+       rostered on a Friday still counts — what must never happen is the
+       other thirteen turning into no-shows. */
+    check('a rest day is recognised, and manufactures no absences',
+      f.off > 0 && f.absent === 0,
+      JSON.stringify({ absent: f.absent, due: f.due, rate: f.rate, off: f.off }));
+    check('and its percentage is over the few actually rostered, or zero',
+      f.rate === (f.due ? Math.round((f.present / f.due) * 100) : 0),
+      JSON.stringify({ rate: f.rate, present: f.present, due: f.due }));
+    check('and the rest day still accounts for everyone',
+      f.onTime + f.late + f.earlyOut + f.absent + f.leave + f.off + f.waiting === f.expected);
+
+    const mine = await call('GET', '/dashboard', { token: tokens.hr });
+    check('HR can open the dashboard', mine.status === 200, String(mine.status));
+
+    /* The home screen carries no permission gate, on purpose — see
+       `routes/dashboard.routes.js`. Anyone signed in may read it, which
+       makes it the one non-/me route a plain employee can reach. A token
+       is still required: open to the company is not open to the world. */
+    const plain = await call('GET', '/dashboard', { token: tokens.electrician });
+    check('and so can anybody else signed in — the home screen is not gated',
+      plain.status === 200, String(plain.status));
+    check('but it still needs a token',
+      (await call('GET', '/dashboard')).status === 401,
+      String((await call('GET', '/dashboard')).status));
+  }
+
+
+  section('a man with no fixed place of work can still punch');
+  {
+    /* NOT the guard: an earlier section suspends him, and a suspended
+       account is refused at the door before any gate is reached. */
+    const guardId = (await call('GET', '/me/profile', { token: tokens.electrician }))
+      .json.data.profile.id;
+
+    const before = await call('GET', '/free-punch/exceptions', { token: tokens.owner });
+    check('the exception list answers before anybody is on it',
+      before.status === 200 && Array.isArray(before.json.data.items),
+      JSON.stringify(before.json).slice(0, 140));
+
+    const saved = await call('PUT', '/free-punch/exceptions', {
+      token: tokens.owner,
+      body: { userIds: [guardId], reason: 'سائق — لا يوجد موقع ثابت' },
+    });
+    check('a man can be excused the site and the clock',
+      saved.status === 200 && saved.json.data.added === 1 && saved.json.data.total === 1,
+      JSON.stringify(saved.json.data).slice(0, 160));
+    check('and the list says why, not just who',
+      saved.json.data.items[0]?.reason === 'سائق — لا يوجد موقع ثابت'
+      && Boolean(saved.json.data.items[0]?.since),
+      JSON.stringify(saved.json.data.items[0]));
+
+    /* the gate is the point: a toggle that changes no decision is décor */
+    const gate = await call('GET', '/me/punch/context', { token: tokens.electrician });
+    const range = gate.json.data.checks.find((c) => c.key === 'range');
+    check('the site check now passes, and says it was waived',
+      range?.passed === true && range?.waived === 'freePunch',
+      JSON.stringify(range));
+    check('the waiver is named, so a tick is never unaccounted for',
+      gate.json.data.checks.filter((c) => c.waived).every((c) => c.passed && c.code === null),
+      JSON.stringify(gate.json.data.checks.filter((c) => c.waived)));
+
+    /* and it waives ONLY what it waives */
+    check('an account that is not active is still refused',
+      gate.json.data.checks.find((c) => c.key === 'active')?.waived === undefined);
+    check('a rest day is still a rest day',
+      gate.json.data.checks.find((c) => c.key === 'workingDay')?.waived === undefined);
+
+    const withdrawn = await call('PUT', '/free-punch/exceptions', {
+      token: tokens.owner, body: { userIds: [] },
+    });
+    check('the exception can be taken away again',
+      withdrawn.status === 200 && withdrawn.json.data.removed === 1 && withdrawn.json.data.total === 0,
+      JSON.stringify(withdrawn.json.data).slice(0, 140));
+
+    const shut = await call('GET', '/free-punch/exceptions', { token: tokens.electrician });
+    check('and a plain employee cannot read who is excused',
+      shut.status === 403, String(shut.status));
+  }
+
+  section('the searches people actually type');
+  {
+    const name = (await call('GET', '/rental-workers', { token: tokens.owner }))
+      .json.data.items[0]?.name;
+    const word = String(name || '').split(' ')[0];
+
+    const byName = await call('GET', `/rental-workers?search=${encodeURIComponent(word)}`,
+      { token: tokens.owner });
+    check('a rental worker is found by his name',
+      byName.status === 200 && byName.json.data.items.length > 0
+      && byName.json.data.items.every((w) => JSON.stringify(w).includes(word)),
+      JSON.stringify({ word, n: byName.json.data.items.length }));
+
+    const byQ = await call('GET', `/rental-workers?q=${encodeURIComponent(word)}`, { token: tokens.owner });
+    check('and `q` is the same box as `search`, not a silent no-op',
+      byQ.json.data.pagination.total === byName.json.data.pagination.total,
+      JSON.stringify({ q: byQ.json.data.pagination.total, search: byName.json.data.pagination.total }));
+
+    /* the crash: a bracket used to reach the regex engine as syntax */
+    const bracket = await call('GET', '/rental-workers?search=%28', { token: tokens.owner });
+    check('a stray bracket is searched for, not executed',
+      bracket.status === 200, `${bracket.status} ${bracket.json?.code || ''}`);
+    const star = await call('GET', '/custody?search=*', { token: tokens.owner });
+    check('and so is a lone asterisk', star.status === 200,
+      `${star.status} ${star.json?.code || ''}`);
+
+    const docs = await call('GET', '/documents', { token: tokens.owner });
+    const holder = String(docs.json.data.items[0]?.holderName || '').split(' ')[0];
+    const docHit = await call('GET', `/documents?search=${encodeURIComponent(holder)}`,
+      { token: tokens.owner });
+    check('a document is found by the name on it',
+      docHit.status === 200
+      && docHit.json.data.pagination.total > 0
+      && docHit.json.data.pagination.total < docs.json.data.pagination.total,
+      JSON.stringify({ holder, hit: docHit.json.data.pagination.total,
+        all: docs.json.data.pagination.total }));
+
+    const reqs = await call('GET', '/requests', { token: tokens.owner });
+    const who = reqs.json.data.items.find((r) => r.requester?.name)?.requester?.name;
+    const reqHit = await call('GET', `/requests?search=${encodeURIComponent(String(who).split(' ')[0])}`,
+      { token: tokens.owner });
+    check('a request is found by who asked, not only by its code',
+      reqHit.status === 200 && reqHit.json.data.pagination.total > 0,
+      JSON.stringify({ who, n: reqHit.json.data?.pagination?.total }));
+    const byCode = await call('GET', `/requests?search=${reqs.json.data.items[0].code}`,
+      { token: tokens.owner });
+    check('and searching the code still works as it always did',
+      byCode.json.data.pagination.total === 1,
+      String(byCode.json.data?.pagination?.total));
+  }
+
+  section('the tabs that had nothing to read');
+  {
+    const orders = await call('GET', '/safety/orders', { token: tokens.owner });
+    check('the engineer orders tab has an endpoint',
+      orders.status === 200 && Array.isArray(orders.json.data.items),
+      JSON.stringify(orders.json).slice(0, 140));
+    check('an order carries its rows, so it can be printed',
+      orders.json.data.items.every((o) => Array.isArray(o.rows) && 'pieces' in o && 'lines' in o),
+      JSON.stringify(orders.json.data.items[0] || {}).slice(0, 200));
+    check('and the counters the tab badges with',
+      typeof orders.json.data.meta?.ready === 'number'
+      && typeof orders.json.data.meta?.waiting === 'number',
+      JSON.stringify(orders.json.data.meta));
+
+    const issues = await call('GET', '/safety/issues', { token: tokens.owner });
+    check('the issue log is no longer empty',
+      issues.status === 200 && issues.json.data.pagination.total > 0,
+      String(issues.json.data?.pagination?.total));
+    const early = await call('GET', '/safety/issues?earlyOnly=true', { token: tokens.owner });
+    check('and an early re-issue has a real case to show',
+      early.json.data.pagination.total > 0,
+      String(early.json.data?.pagination?.total));
+
+    const moves = await call('GET', '/equipment/movements', { token: tokens.owner });
+    check('the engineer entries tab has an endpoint',
+      moves.status === 200 && Array.isArray(moves.json.data.items),
+      JSON.stringify(moves.json).slice(0, 140));
+    check('an entry says which machine, which site and who recorded it',
+      moves.json.data.items.every((m) => m.code && 'projectName' in m && 'by' in m && 'days' in m),
+      JSON.stringify(moves.json.data.items[0] || {}).slice(0, 200));
+    check('a malformed id is told so, not answered with an empty list',
+      (await call('GET', '/equipment/movements?projectId=not-an-id', { token: tokens.owner }))
+        .json.code === 'BAD_ID');
+  }
+
+  section('the fields the dashboard was reading by another name');
+  {
+    const workers = await call('GET', '/rental-workers', { token: tokens.owner });
+    check('a rental worker reports paidUntil alongside paidTo',
+      workers.json.data.items.every((w) => w.paidUntil === (w.paidTo ?? null)),
+      JSON.stringify(workers.json.data.items[0] || {}).slice(0, 180));
+
+    const docs = await call('GET', '/documents', { token: tokens.owner });
+    const one = await call('GET', `/documents/${docs.json.data.items[0]._id}`, { token: tokens.owner });
+    check('a single document can be opened',
+      one.status === 200 && one.json.data.document,
+      JSON.stringify(one.json).slice(0, 140));
+    check('and it counts down from today, rather than storing a stale number',
+      typeof one.json.data.document.daysLeft === 'number',
+      String(one.json.data.document?.daysLeft));
+    check('a document that is not there says so',
+      (await call('GET', '/documents/60a000000000000000000000', { token: tokens.owner })).status === 404);
+  }
+
+  section('the payroll rules the settings screen writes');
+  {
+    const settings = await call('GET', '/settings', { token: tokens.owner });
+    const original = settings.json.data.settings.payroll.cutoffDay;
+
+    const moved = await call('PATCH', '/settings', {
+      token: tokens.owner, body: { payroll: { cutoffDay: 30 } },
+    });
+    check('the cut-off day can be changed and comes back changed',
+      moved.status === 200 && moved.json.data.settings.payroll.cutoffDay === 30,
+      String(moved.json.data?.settings?.payroll?.cutoffDay));
+
+    const run = await call('POST', '/payroll', {
+      token: tokens.finance, body: { month: '2026-10' },
+    });
+    check('a run can be generated', run.status === 201,
+      `${run.status} ${run.json?.code || ''}`);
+    check('and the window it covers is the cut-off that was just saved',
+      run.json.data.payroll.toKey === '2026-10-30',
+      String(run.json.data?.payroll?.toKey));
+    check('the rules are copied onto the run, not merely read from settings',
+      run.json.data.payroll.rules.cutoffDay === 30
+      && run.json.data.payroll.rules.lateMode
+      && run.json.data.payroll.rules.absenceMode,
+      JSON.stringify(run.json.data?.payroll?.rules).slice(0, 140));
+
+    /* the copy is the point: changing settings later must not rewrite
+       a run that has already been generated, approved and paid */
+    await call('PATCH', '/settings', {
+      token: tokens.owner, body: { payroll: { cutoffDay: 15 } },
+    });
+    const reread = await call('GET', `/payroll/${run.json.data.payroll._id}`,
+      { token: tokens.finance });
+    check('so an old run still reports the rules it was run under',
+      reread.json.data.payroll.rules.cutoffDay === 30
+      && reread.json.data.payroll.toKey === '2026-10-30',
+      JSON.stringify({ rule: reread.json.data?.payroll?.rules?.cutoffDay,
+        to: reread.json.data?.payroll?.toKey }));
+
+    await call('PATCH', '/settings', {
+      token: tokens.owner, body: { payroll: { cutoffDay: original } },
+    });
+  }
+
+  section('the password a new employee is given');
+  {
+    const base = { role: 'employee', jobTitle: 'فني', projects: [], };
+
+    /* 1. no password sent: the company default, and he must change it */
+    const auto = await call('POST', '/users', {
+      token: tokens.owner,
+      body: { ...base, name: 'بدون كلمة مرور', accountNumber: '9900000001' },
+    });
+    check('an employee can be created without one',
+      auto.status === 201, `${auto.status} ${auto.json?.code || ''}`);
+    /* `mustChangePassword` is a flag and belongs here; the secret and its
+       hash do not. Checking for the substring would match the flag. */
+    check('and neither the password nor its hash comes back in the answer',
+      !('password' in auto.json.data.user)
+      && !JSON.stringify(auto.json).includes('najm2026')
+      && !/\$2[aby]\$/.test(JSON.stringify(auto.json)),
+      JSON.stringify(Object.keys(auto.json.data.user)).slice(0, 200));
+    const autoLogin = await call('POST', '/auth/login', {
+      body: { identifier: '9900000001', password: 'najm2026' },
+    });
+    check('the company default signs him in',
+      autoLogin.status === 200 && Boolean(autoLogin.json.data?.token),
+      `${autoLogin.status} ${autoLogin.json?.code || ''}`);
+    check('and he is made to change it at the door',
+      autoLogin.json.data.user.mustChangePassword === true,
+      String(autoLogin.json.data?.user?.mustChangePassword));
+
+    /* 2. a password set by hand: his, and he is trusted with it */
+    const chosen = await call('POST', '/users', {
+      token: tokens.owner,
+      body: { ...base, name: 'بكلمة مرور', accountNumber: '9900000002', password: 'Riyadh#2026' },
+    });
+    check('an employee can be created with a password of his own',
+      chosen.status === 201, `${chosen.status} ${chosen.json?.code || ''}`);
+    const chosenLogin = await call('POST', '/auth/login', {
+      body: { identifier: '9900000002', password: 'Riyadh#2026' },
+    });
+    check('that password signs him in',
+      chosenLogin.status === 200 && Boolean(chosenLogin.json.data?.token),
+      `${chosenLogin.status} ${chosenLogin.json?.code || ''}`);
+    check('he is NOT marched through a change he did not need',
+      chosenLogin.json.data.user.mustChangePassword === false,
+      String(chosenLogin.json.data?.user?.mustChangePassword));
+    check('and the default no longer opens his account',
+      (await call('POST', '/auth/login', {
+        body: { identifier: '9900000002', password: 'najm2026' },
+      })).status >= 400);
+
+    /* 3. too short is the form's refusal, not the database's */
+    const short = await call('POST', '/users', {
+      token: tokens.owner,
+      body: { ...base, name: 'قصيرة', accountNumber: '9900000003', password: 'abc' },
+    });
+    check('a password under six characters is refused',
+      short.status >= 400 && short.status < 500,
+      `${short.status} ${short.json?.code || ''}`);
+    check('and the refusal names the field in words a person can act on',
+      short.json.errors?.some((e) => e.field === 'password' && /at least 6/.test(e.message)),
+      JSON.stringify(short.json.errors || short.json).slice(0, 180));
+    check('nobody was created by the attempt',
+      (await call('POST', '/auth/login', {
+        body: { identifier: '9900000003', password: 'abc' },
+      })).status >= 400);
+  }
+
   section('what build is this, and will attachments work');
   {
     const health = await call('GET', '/health');
@@ -2266,6 +3243,2067 @@ async function main() {
     check('approving the seeded leaves created real leaves', leavesMade > 0, String(leavesMade));
     const bound = await req('src/models/User').countDocuments({ 'device.status': 'bound' });
     check('approving the seeded device request bound a phone', bound > 0, String(bound));
+  }
+
+  section('a leave can be made longer, and the return confirmed');
+  {
+    const mk = async (fromKey, toKey, who) => {
+      const r = await call('POST', '/leaves', {
+        token: tokens.owner,
+        body: { userId: who, type: 'annual', fromKey, toKey, reason: 'اختبار' },
+      });
+      return r;
+    };
+    /* he needs a SHIFT: markDays writes `leave` only onto days his roster
+       says he works, so a man with no shift would show `off` throughout
+       and prove nothing either way. */
+    const staff = (await call('GET', '/users?page=1', { token: tokens.owner }))
+      .json.data.items.filter((u) => u.status === 'active' && u.shift);
+    check('somebody rostered exists to test a leave against', staff.length > 0,
+      String(staff.length));
+    const man = staff[0];
+
+    const soon = time.addDays(nowKey, 3);
+    const made = await mk(soon, time.addDays(soon, 4), man._id);
+    check('a leave can be granted to test against',
+      made.status === 201, `${made.status} ${made.json?.code || ''}`);
+    const leaveId = made.json.data.leave._id;
+    const firstEnd = made.json.data.leave.toKey;
+
+    /* ---- extend ---- */
+    const bothWrong = await call('POST', `/leaves/${leaveId}/extend`, {
+      token: tokens.owner,
+      body: { days: 7, toKey: time.addDays(firstEnd, 3), reason: 'تأجيل السفر' },
+    });
+    check('days and toKey that disagree are refused, not silently reconciled',
+      bothWrong.status === 400 && bothWrong.json.code === 'EXTENSION_MISMATCH',
+      `${bothWrong.status} ${bothWrong.json?.code}`);
+    check('and the refusal shows both numbers so the slip is obvious',
+      bothWrong.json.errors?.length === 2,
+      JSON.stringify(bothWrong.json.errors));
+
+    const ext = await call('POST', `/leaves/${leaveId}/extend`, {
+      token: tokens.owner,
+      body: { days: 7, toKey: time.addDays(firstEnd, 7), reason: 'تأجيل السفر' },
+    });
+    check('a leave can be extended when the two agree',
+      ext.status === 200 && ext.json.data.added === 7,
+      JSON.stringify(ext.json.data?.added));
+    check('the end moves and the due-back day moves with it',
+      ext.json.data.leave.toKey === time.addDays(firstEnd, 7)
+      && ext.json.data.leave.returnKey === time.addDays(firstEnd, 8),
+      JSON.stringify({ to: ext.json.data?.leave?.toKey, back: ext.json.data?.leave?.returnKey }));
+    check('the total days are recounted, not added to blindly',
+      ext.json.data.leave.days === 12, String(ext.json.data?.leave?.days));
+    check('and how it got there is kept',
+      ext.json.data.leave.extensions?.[0]?.reason === 'تأجيل السفر'
+      && ext.json.data.leave.extensions[0].days === 7,
+      JSON.stringify(ext.json.data?.leave?.extensions));
+
+    const byDaysOnly = await call('POST', `/leaves/${leaveId}/extend`, {
+      token: tokens.owner, body: { days: 2 },
+    });
+    check('`days` alone is enough', byDaysOnly.status === 200 && byDaysOnly.json.data.added === 2,
+      JSON.stringify(byDaysOnly.json.data?.added));
+    const shrink = await call('POST', `/leaves/${leaveId}/extend`, {
+      token: tokens.owner, body: { toKey: soon },
+    });
+    check('an extension that would shorten the leave is refused',
+      shrink.status === 400 && shrink.json.code === 'NOT_AN_EXTENSION',
+      `${shrink.status} ${shrink.json?.code}`);
+    check('and asking for neither days nor a date is told so',
+      (await call('POST', `/leaves/${leaveId}/extend`, { token: tokens.owner, body: {} }))
+        .json.code === 'NOTHING_TO_EXTENSION'
+      || (await call('POST', `/leaves/${leaveId}/extend`, { token: tokens.owner, body: {} }))
+        .json.code === 'NOTHING_TO_EXTEND');
+
+    /* ---- the days really were blocked ---- */
+    const end = (await call('GET', `/leaves/${leaveId}`, { token: tokens.owner }))
+      .json.data.leave.toKey;
+    /* A rest day inside a leave stays `off` — the leave claims it but it
+       was never a working day — so the proof is that at least one of the
+       added days became `leave`, not that every one did. */
+    const addedStatuses = [];
+    for (const k of [time.addDays(firstEnd, 1), time.addDays(firstEnd, 2),
+      time.addDays(firstEnd, 3), time.addDays(firstEnd, 4)]) {
+      const b = await call('GET',
+        `/attendance/board?dayKey=${k}&search=${encodeURIComponent(man.code)}`,
+        { token: tokens.owner });
+      addedStatuses.push(b.json.data.items[0]?.status);
+    }
+    check('the extended days are claimed by the leave on the board',
+      addedStatuses.includes('leave')
+      && addedStatuses.every((s) => s === 'leave' || s === 'off'),
+      `${end}: ${JSON.stringify(addedStatuses)}`);
+
+    /* ---- return early ---- */
+    const backOn = time.addDays(soon, 5);
+    const ret = await call('POST', `/leaves/${leaveId}/return`, {
+      token: tokens.owner, body: { returnKey: backOn },
+    });
+    check('a return can be confirmed', ret.status === 200,
+      `${ret.status} ${ret.json?.code || ''}`);
+    check('coming back early hands the unused days back',
+      ret.json.data.daysGivenBack > 0 && ret.json.data.earlyBy > 0,
+      JSON.stringify({ back: ret.json.data?.daysGivenBack, early: ret.json.data?.earlyBy }));
+    check('the leave now ends the day before he walked in',
+      ret.json.data.leave.toKey === time.addDays(backOn, -1),
+      `${ret.json.data?.leave?.toKey} vs ${time.addDays(backOn, -1)}`);
+    check('and it is finished, with the real day kept apart from the due day',
+      ret.json.data.leave.status === 'finished'
+      && ret.json.data.leave.returnedKey === backOn
+      && ret.json.data.dueKey !== backOn,
+      JSON.stringify({ s: ret.json.data?.leave?.status,
+        real: ret.json.data?.leave?.returnedKey, due: ret.json.data?.dueKey }));
+
+    const freed = await call('GET',
+      `/attendance/board?dayKey=${end}&search=${encodeURIComponent(man.code)}`,
+      { token: tokens.owner });
+    check('the days he did not take stop being leave on the board',
+      freed.json.data.items[0]?.status !== 'leave',
+      JSON.stringify(freed.json.data?.items?.[0]?.status));
+
+    check('a leave already returned cannot be extended behind his back',
+      (await call('POST', `/leaves/${leaveId}/extend`, {
+        token: tokens.owner, body: { days: 1 },
+      })).json.code === 'ALREADY_RETURNED');
+  }
+
+  section('a leave balance that can be set for one man');
+  {
+    const staff = (await call('GET', '/users?page=1', { token: tokens.owner }))
+      .json.data.items.filter((u) => u.status === 'active');
+    const man = staff[1] || staff[0];
+
+    const before = await call('GET', `/leaves/balance/${man._id}`, { token: tokens.owner });
+    check('the balance answers for one employee', before.status === 200,
+      `${before.status} ${before.json?.code || ''}`);
+    check('and it is counted from his leaves, not stored anywhere',
+      before.json.data.entitlement.annual - before.json.data.used.annual
+        === before.json.data.remaining.annualRaw,
+      JSON.stringify(before.json.data));
+    check('the company figure is the default until somebody says otherwise',
+      before.json.data.entitlement.isCustom === false
+      && before.json.data.entitlement.contract === before.json.data.entitlement.companyDefault,
+      JSON.stringify(before.json.data?.entitlement));
+
+    /* his own contract */
+    const set = await call('PATCH', `/users/${man._id}`, {
+      token: tokens.owner, body: { leaveEntitlement: 45, leaveCarryOver: 5 },
+    });
+    check('an employee can be given a balance of his own',
+      set.status === 200, `${set.status} ${set.json?.code || ''}`);
+    const after = await call('GET', `/leaves/balance/${man._id}`, { token: tokens.owner });
+    check('and the balance counts against HIS number, carry-over included',
+      after.json.data.entitlement.annual === 50
+      && after.json.data.entitlement.contract === 45
+      && after.json.data.entitlement.carriedOver === 5
+      && after.json.data.entitlement.isCustom === true,
+      JSON.stringify(after.json.data?.entitlement));
+
+    /* zero has to survive, which is what `??` is for */
+    await call('PATCH', `/users/${man._id}`, {
+      token: tokens.owner, body: { leaveEntitlement: 0, leaveCarryOver: 0 },
+    });
+    const none = await call('GET', `/leaves/balance/${man._id}`, { token: tokens.owner });
+    check('a man agreed no leave has none, not the company default',
+      none.json.data.entitlement.annual === 0 && none.json.data.remaining.annual === 0,
+      JSON.stringify(none.json.data?.entitlement));
+
+    /* the company policy, for everybody with no figure of their own */
+    const other = staff.find((u) => String(u._id) !== String(man._id));
+    await call('PATCH', '/settings', {
+      token: tokens.owner, body: { leave: { annualDays: 21 } },
+    });
+    const moved = await call('GET', `/leaves/balance/${other._id}`, { token: tokens.owner });
+    check('changing the company policy moves everybody who has no own figure',
+      moved.json.data.entitlement.contract === 21,
+      String(moved.json.data?.entitlement?.contract));
+    const stillHis = await call('GET', `/leaves/balance/${man._id}`, { token: tokens.owner });
+    check('and leaves the individually-agreed contracts alone',
+      stillHis.json.data.entitlement.contract === 0,
+      String(stillHis.json.data?.entitlement?.contract));
+
+    check('an employee who does not exist says so',
+      (await call('GET', '/leaves/balance/60a000000000000000000000', { token: tokens.owner }))
+        .status === 404);
+
+    await call('PATCH', '/settings', { token: tokens.owner, body: { leave: { annualDays: 30 } } });
+  }
+
+  section('setting what a man is allowed');
+  {
+    const Usr = req('src/models/User');
+    const man = await Usr.findOne({ status: 'active' }).select('_id code name').lean();
+    const url = `/leaves/balance/${man._id}`;
+    const thisYear = new Date().getUTCFullYear();
+
+    /* the payload the balance screen actually sends */
+    const put = await call('PUT', url, {
+      token: tokens.owner,
+      body: { year: 2026, entitlement: { annual: 20 } },
+    });
+    check('the allowance can be set for one year', put.status === 200,
+      `${put.status} ${put.json?.code || ''}`);
+    check('and the answer says it came from that year, not the contract',
+      put.json.data.entitlement.source === 'year'
+      && put.json.data.entitlement.contract === 20,
+      JSON.stringify(put.json.data?.entitlement));
+    check('it reports what the figure was before, so the change is visible',
+      put.json.data.was !== undefined, JSON.stringify(put.json.data?.was));
+
+    const g2026 = await call('GET', `${url}?year=2026`, { token: tokens.owner });
+    check('reading 2026 back gives the agreed figure',
+      g2026.json.data.entitlement.contract === 20,
+      String(g2026.json.data?.entitlement?.contract));
+
+    /* the reason the year is stored at all */
+    const g2025 = await call('GET', `${url}?year=2025`, { token: tokens.owner });
+    check('and a year already closed is NOT restated by it',
+      g2025.json.data.entitlement.contract !== 20
+      && g2025.json.data.entitlement.source !== 'year',
+      JSON.stringify(g2025.json.data?.entitlement));
+
+    /* the standing contract, for a man whose terms differ every year */
+    const contract = await call('PUT', url, {
+      token: tokens.owner,
+      body: { entitlement: { annual: 25 }, reason: 'عقد جديد' },
+    });
+    check('sending no year sets the standing contract instead',
+      contract.status === 200 && contract.json.data.appliesTo.includes('every year'),
+      `${contract.status} ${contract.json.data?.appliesTo}`);
+    check('which does not disturb the year that was agreed on its own',
+      (await call('GET', `${url}?year=2026`, { token: tokens.owner }))
+        .json.data.entitlement.contract === 20);
+    check('but does apply to a year with no figure of its own',
+      (await call('GET', `${url}?year=2030`, { token: tokens.owner }))
+        .json.data.entitlement.contract === 25);
+
+    /* zero is a real answer and must survive */
+    await call('PUT', url, { token: tokens.owner, body: { year: 2029, entitlement: { annual: 0 } } });
+    const none = await call('GET', `${url}?year=2029`, { token: tokens.owner });
+    check('a man agreed ZERO days is allowed zero, not the company thirty',
+      none.json.data.entitlement.contract === 0
+      && none.json.data.entitlement.source === 'year',
+      JSON.stringify(none.json.data?.entitlement));
+
+    /* and null hands him back to the policy */
+    await call('PUT', url, { token: tokens.owner, body: { year: 2029, entitlement: { annual: null } } });
+    check('clearing a year puts him back on the company figure',
+      (await call('GET', `${url}?year=2029`, { token: tokens.owner }))
+        .json.data.entitlement.source === 'contract');
+
+    check('carried-over days can be set too',
+      (await call('PUT', url, { token: tokens.owner, body: { carryOver: 5 } })).status === 200);
+    check('and they are added on top of the allowance',
+      (await call('GET', `${url}?year=2030`, { token: tokens.owner }))
+        .json.data.entitlement.annual === 30);
+
+    check('a change to what he is owed goes on his file, where HR looks',
+      (await Usr.findById(man._id).select('notes').lean())
+        .notes.some((n) => n.text.includes('تعديل رصيد الإجازات')),
+      JSON.stringify((await Usr.findById(man._id).select('notes').lean()).notes[0]));
+
+    check('an empty body is refused rather than quietly doing nothing',
+      (await call('PUT', url, { token: tokens.owner, body: {} })).json.code === 'NOTHING_TO_SET');
+    check('a negative allowance is refused',
+      (await call('PUT', url, { token: tokens.owner, body: { entitlement: { annual: -1 } } }))
+        .json.code === 'BAD_ENTITLEMENT');
+    check('a year that is not a year is refused',
+      (await call('PUT', url, { token: tokens.owner, body: { year: 99, entitlement: { annual: 5 } } }))
+        .json.code === 'BAD_YEAR');
+    check('an employee who does not exist says so',
+      (await call('PUT', '/leaves/balance/60a000000000000000000000',
+        { token: tokens.owner, body: { entitlement: { annual: 5 } } })).status === 404);
+    check('and a man who cannot run leave cannot change what anyone is owed',
+      (await call('PUT', url, { token: tokens.electrician, body: { entitlement: { annual: 99 } } }))
+        .status === 403);
+
+    /* put him back so later sections see the ordinary figures */
+    await call('PUT', url, { token: tokens.owner, body: { entitlement: { annual: null } } });
+    await call('PUT', url, { token: tokens.owner, body: { year: 2026, entitlement: { annual: null } } });
+    await call('PUT', url, { token: tokens.owner, body: { carryOver: 0 } });
+  }
+
+  section('days already taken cannot be given away twice');
+  {
+    const Usr = req('src/models/User');
+    const Lv = req('src/models/Leave');
+    const man = await Usr.findOne({ status: 'active', shift: { $ne: null } })
+      .select('_id code').lean();
+
+    const made = await call('POST', '/leaves', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'annual', fromKey: '2029-05-01', toKey: '2029-05-10',
+        reason: 'سنوية' },
+    });
+    check('a leave is recorded', made.status === 201, `${made.status} ${made.json?.code || ''}`);
+
+    check('a second leave over the same days is refused',
+      (await call('POST', '/leaves', { token: tokens.owner,
+        body: { userId: String(man._id), type: 'annual', fromKey: '2029-05-05', toKey: '2029-05-12' } }))
+        .json.code === 'LEAVE_OVERLAP');
+
+    /*
+     * The bug this section exists for: the clash check looked only for an
+     * ACTIVE leave, so one the man had already taken and come back from
+     * did not block a second over the same days — and his balance was
+     * charged twice for days he took once.
+     */
+    await Lv.updateOne({ _id: made.json.data.leave._id }, { status: 'finished' });
+    const overFinished = await call('POST', '/leaves', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'annual', fromKey: '2029-05-05', toKey: '2029-05-12' },
+    });
+    check('a leave he has ALREADY TAKEN blocks the same days too',
+      overFinished.json.code === 'LEAVE_OVERLAP',
+      `${overFinished.status} ${overFinished.json?.code}`);
+    check('and the refusal names the leave in the way, so it can be looked up',
+      /LV-|2029-05-01/.test(overFinished.json.message || ''), overFinished.json?.message);
+
+    /* a cancelled one genuinely frees its days */
+    await Lv.updateOne({ _id: made.json.data.leave._id }, { status: 'cancelled' });
+    const afterCancel = await call('POST', '/leaves', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'annual', fromKey: '2029-05-05', toKey: '2029-05-12' },
+    });
+    check('but a CANCELLED leave does free its days', afterCancel.status === 201,
+      `${afterCancel.status} ${afterCancel.json?.code}`);
+
+    check('and an extension cannot run over somebody else\'s days either',
+      (await call('POST', `/leaves/${made.json.data.leave._id}/extend`,
+        { token: tokens.owner, body: { toKey: '2029-05-20' } })).status !== 200);
+
+    await Lv.deleteMany({ _id: { $in: [made.json.data.leave._id, afterCancel.json?.data?.leave?._id] } });
+  }
+
+  section('the issue log can be searched and filtered');
+  {
+    const all = await call('GET', '/safety/issues', { token: tokens.owner });
+    check('the log answers', all.status === 200 && all.json.data.pagination.total > 0,
+      String(all.json.data?.pagination?.total));
+
+    const row = all.json.data.items[0];
+    const byName = await call('GET',
+      `/safety/issues?search=${encodeURIComponent(String(row.name).split(' ')[0])}`,
+      { token: tokens.owner });
+    check('it can be searched by the name on the row',
+      byName.json.data.pagination.total > 0
+      && byName.json.data.pagination.total <= all.json.data.pagination.total,
+      `${byName.json.data?.pagination?.total} of ${all.json.data?.pagination?.total}`);
+
+    const byItem = await call('GET',
+      `/safety/issues?search=${encodeURIComponent(row.itemName)}`, { token: tokens.owner });
+    check('and by what was handed over',
+      byItem.json.data.items.every((r) => r.itemName === row.itemName),
+      JSON.stringify(byItem.json.data.items.slice(0, 2).map((r) => r.itemName)));
+
+    const before2000 = await call('GET', '/safety/issues?to=2000-01-01', { token: tokens.owner });
+    check('a date range filters the log',
+      before2000.json.data.pagination.total === 0,
+      String(before2000.json.data?.pagination?.total));
+    const since = await call('GET', `/safety/issues?from=${time.addDays(nowKey, -30)}`,
+      { token: tokens.owner });
+    check('and the open-ended side of it works on its own',
+      since.json.data.pagination.total > 0
+      && since.json.data.items.every((r) => r.issuedKey >= time.addDays(nowKey, -30)),
+      String(since.json.data?.pagination?.total));
+    const backwards = await call('GET',
+      `/safety/issues?from=${nowKey}&to=${time.addDays(nowKey, -60)}`, { token: tokens.owner });
+    check('a range typed backwards is read the way it was meant',
+      backwards.json.data.pagination.total > 0,
+      String(backwards.json.data?.pagination?.total));
+
+    const staffOnly = await call('GET', '/safety/issues?holder=staff', { token: tokens.owner });
+    check('the log can be narrowed to staff without knowing which field holds them',
+      staffOnly.json.data.items.every((r) => r.user),
+      String(staffOnly.json.data?.pagination?.total));
+
+    const early = await call('GET', '/safety/issues?earlyOnly=true', { token: tokens.owner });
+    check('early re-issues still filter, alongside the new ones',
+      early.json.data.items.every((r) => r.earlyReissue === true),
+      String(early.json.data?.pagination?.total));
+    check('and the meta counts what is on the page',
+      typeof all.json.data.meta?.pieces === 'number',
+      JSON.stringify(all.json.data?.meta));
+  }
+
+  section('a letter addressed to particular people');
+  {
+    const staff = (await call('GET', '/users?page=1', { token: tokens.owner }))
+      .json.data.items.filter((u) => u.status === 'active');
+    const two = [String(staff[0]._id), String(staff[1]._id)];
+
+    /* the exact shape the compose screen sends, which used to come back
+       NO_RECIPIENTS because only `to` was ever read */
+    const sent = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: {
+        type: 'letter', subject: 'خطاب', body: 'السلام عليكم ورحمة الله،',
+        needsReply: false, target: 'users', users: two,
+      },
+    });
+    check('a letter addressed with `users` reaches them',
+      sent.status === 201 && sent.json.data.sentTo === 2,
+      `${sent.status} ${sent.json?.code || ''} sentTo=${sent.json.data?.sentTo}`);
+
+    const inbox = await call('GET', '/me/inbox', { token: tokens.owner });
+    check('and it is a real send, not just a 201',
+      sent.json.data.message.receipts.length === 2,
+      String(sent.json.data?.message?.receipts?.length));
+
+    /* the three spellings are one parameter */
+    const viaTo = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: { type: 'letter', subject: 'خطاب ٢', body: 'نص الخطاب', target: 'users', to: two },
+    });
+    const viaUserIds = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: { type: 'letter', subject: 'خطاب ٣', body: 'نص الخطاب', target: 'users', userIds: two },
+    });
+    check('`to` and `userIds` address the same people as `users`',
+      viaTo.json.data?.sentTo === 2 && viaUserIds.json.data?.sentTo === 2,
+      `to=${viaTo.json.data?.sentTo} userIds=${viaUserIds.json.data?.sentTo}`);
+
+    /* needsReply was being dropped on the floor */
+    const demanding = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: {
+        type: 'warning', subject: 'إنذار', body: 'يرجى الالتزام',
+        target: 'users', users: [two[0]], needsReply: true,
+      },
+    });
+    check('`needsReply` is honoured, not silently dropped',
+      demanding.json.data.message.needReply === true,
+      String(demanding.json.data?.message?.needReply));
+
+    /* the two failures are told apart */
+    const noList = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: { type: 'letter', subject: 'بلا مستلمين', body: 'نص الخطاب', target: 'users' },
+    });
+    check('sending to nobody says the list is missing, not that they cannot be reached',
+      noList.status === 400 && noList.json.code === 'NO_USERS_PICKED',
+      `${noList.status} ${noList.json?.code}`);
+
+    const ghosts = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: {
+        type: 'letter', subject: 'أشباح', body: 'نص الخطاب', target: 'users',
+        users: ['60a000000000000000000000'],
+      },
+    });
+    check('and a list of people who are not there is the other error',
+      ghosts.status === 400 && ghosts.json.code === 'NO_RECIPIENTS',
+      `${ghosts.status} ${ghosts.json?.code}`);
+
+    /* a partly-deliverable letter is still sent, and says so */
+    const partly = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: {
+        type: 'letter', subject: 'جزئي', body: 'نص الخطاب', target: 'users',
+        users: [two[0], '60a000000000000000000000'],
+      },
+    });
+    check('a letter some of whose names are gone still goes, and reports the gap',
+      partly.status === 201 && partly.json.data.sentTo === 1
+      && partly.json.data.picked === 2 && partly.json.data.skipped === 1,
+      JSON.stringify({ sent: partly.json.data?.sentTo, picked: partly.json.data?.picked,
+        skipped: partly.json.data?.skipped }));
+    check('and the message says so in words, not only in a number',
+      /could not be reached/.test(partly.json.message),
+      partly.json.message);
+  }
+
+  section('every request type has a chain on the rules screen');
+  {
+    const all = await call('GET', '/approval-chains', { token: tokens.owner });
+    check('the chains list answers', all.status === 200,
+      `${all.status} ${all.json?.code || ''}`);
+
+    const byType = Object.fromEntries(all.json.data.chains.map((c) => [c.type, c]));
+    const wanted = {
+      payroll: 'المسيرات والرواتب',
+      password: 'استعادة كلمة المرور',
+      stop_employee: 'إيقاف موظف شركة',
+    };
+
+    check('the three screens the rules page draws now have a type behind them',
+      Object.keys(wanted).every((t) => byType[t]),
+      JSON.stringify(Object.keys(byType)));
+    check('and each is named in Arabic, not left as a raw key',
+      Object.entries(wanted).every(([t, name]) => byType[t]?.name === name),
+      JSON.stringify(Object.entries(wanted).map(([t]) => byType[t]?.name)));
+    check('every type on the screen is named, configured or not',
+      all.json.data.chains.every((c) => c.name && c.name !== c.type),
+      JSON.stringify(all.json.data.chains.filter((c) => !c.name || c.name === c.type)
+        .map((c) => c.type)));
+
+    check('payroll is signed by finance then the owner',
+      byType.payroll.configured && byType.payroll.steps.length === 2
+      && byType.payroll.steps[1].role === 'owner',
+      JSON.stringify(byType.payroll.steps.map((s) => s.label || s.role)));
+    check('a password reset needs one signature',
+      byType.password.configured && byType.password.steps.length === 1,
+      JSON.stringify(byType.password.steps.map((s) => s.label || s.role)));
+    check('stopping an employee is HR then the owner',
+      byType.stop_employee.configured && byType.stop_employee.steps.length === 2,
+      JSON.stringify(byType.stop_employee.steps.map((s) => s.label || s.role)));
+
+    /* the distinction that made this a new type rather than a reused one */
+    check('stopping an EMPLOYEE is a different chain from stopping a rental worker',
+      byType.stop_employee.type !== byType.stop.type
+      && byType.stop_employee.name !== byType.stop.name,
+      JSON.stringify([byType.stop.name, byType.stop_employee.name]));
+
+    const one = await call('GET', '/approval-chains/stop_employee', { token: tokens.owner });
+    check('and it can be opened on its own to be edited',
+      one.status === 200 && one.json.data.chain.type === 'stop_employee',
+      `${one.status} ${one.json?.code || ''}`);
+
+    /* the codes must not collide, or two decisions answer to one number */
+    const prefixes = (await call('GET', '/settings/enums', { token: tokens.owner }))
+      .json.data.requestType;
+    check('the enums carry the new types so the client need not hardcode them',
+      prefixes.PAYROLL === 'payroll' && prefixes.PASSWORD_RESET === 'password'
+      && prefixes.STOP_EMPLOYEE === 'stop_employee',
+      JSON.stringify(prefixes));
+  }
+
+  section('the new chains actually do something when signed');
+  {
+    const Req = req('src/models/Request');
+    const Usr = req('src/models/User');
+    const handlers = req('src/utils/requestHandlers');
+
+    /* password reset */
+    const victim = await Usr.findOne({ status: 'active' }).select('_id code');
+    const pwReq = await Req.create({
+      code: 'PW-TEST-1', type: 'password', title: 'استعادة كلمة المرور',
+      requester: victim._id, payload: { userId: String(victim._id) }, status: 'approved',
+    });
+    const pwOut = await handlers.run(pwReq);
+    check('approving a password reset really resets it',
+      pwOut.applied === true && pwOut.mustChangePassword === true,
+      JSON.stringify(pwOut));
+    const after = await Usr.findById(victim._id).select('mustChangePassword');
+    check('and the man is made to choose a new one at the door',
+      after.mustChangePassword === true, String(after.mustChangePassword));
+
+    /* stop an employee */
+    const target = await Usr.findOne({ status: 'active', _id: { $ne: victim._id } })
+      .select('_id code');
+    const stopReq = await Req.create({
+      code: 'SE-TEST-1', type: 'stop_employee', title: 'إيقاف موظف شركة',
+      requester: target._id,
+      payload: { userId: String(target._id), reason: 'غياب متكرر', returnDate: '2027-02-01' },
+      status: 'approved',
+    });
+    const stopOut = await handlers.run(stopReq);
+    check('approving a stop really stands the employee down',
+      stopOut.applied === true && stopOut.to === 'suspended',
+      JSON.stringify(stopOut));
+    const stopped = await Usr.findById(target._id).select('status notes returnDate');
+    check('his file says why, so nobody has to ask later',
+      stopped.status === 'suspended'
+      && stopped.notes[0]?.text.includes('غياب متكرر')
+      && stopped.notes[0].text.includes('SE-TEST-1'),
+      JSON.stringify(stopped.notes[0]));
+    check('a stop with an end in sight records it',
+      stopped.returnDate.toISOString().startsWith('2027-02-01'),
+      stopped.returnDate.toISOString());
+    check('and stopping a man who is already stopped changes nothing twice',
+      (await handlers.run(stopReq)).applied === false,
+      JSON.stringify(await handlers.run(stopReq)));
+
+    /* payroll sign-off */
+    const Pay = req('src/models/Payroll');
+    const run2 = await Pay.findOne({ locked: { $ne: true } }).select('_id code');
+    if (run2) {
+      const payReq = await Req.create({
+        code: 'PY-TEST-1', type: 'payroll', title: 'المسيرات والرواتب',
+        requester: victim._id, payload: { payrollId: String(run2._id) }, status: 'approved',
+      });
+      const payOut = await handlers.run(payReq);
+      check('signing off a payroll marks it signed', payOut.applied === true,
+        JSON.stringify(payOut));
+      const reread = await Pay.findById(run2._id).select('signedOff locked status');
+      check('but does NOT pay anybody — releasing the money stays on the payroll screen',
+        Boolean(reread.signedOff?.at) && reread.locked !== true
+        && reread.status !== 'approved',
+        JSON.stringify({ signed: Boolean(reread.signedOff?.at), locked: reread.locked,
+          status: reread.status }));
+    } else {
+      check('a draft payroll existed to sign off', false, 'none found');
+    }
+
+    /* a type with no handler must still be harmless */
+    const otherReq = await Req.create({
+      code: 'OT-TEST-9', type: 'other', title: 'شيء آخر',
+      requester: victim._id, payload: {}, status: 'approved',
+    });
+    check('and an approval with nothing to apply is still not a crash',
+      typeof (await handlers.run(otherReq)) === 'object');
+  }
+
+
+  section('every rental worker statement on one page');
+  {
+    const all = await call('GET', '/rental-workers/statements', { token: tokens.owner });
+    check('the statements answer', all.status === 200,
+      `${all.status} ${all.json?.code || ''}`);
+    check('as an array, not one worker at a time',
+      Array.isArray(all.json.data.items) && all.json.data.items.length > 1,
+      String(all.json.data?.items?.length));
+
+    const row = all.json.data.items[0];
+    check('each row carries the worker, not just an id',
+      row.code && row.name && row.job && 'status' in row,
+      JSON.stringify(Object.keys(row)));
+    check('and the project he is on, which the screen prints under his name',
+      'project' in row, JSON.stringify(row.project));
+
+    /* the columns of the screen */
+    ['dues', 'extras', 'manual', 'spent', 'balance', 'movements'].forEach((k) => {
+      check(`the \`${k}\` column is a number on every row`,
+        all.json.data.items.every((r) => typeof r[k] === 'number'),
+        JSON.stringify(all.json.data.items.map((r) => r[k]).slice(0, 5)));
+    });
+
+    /* the one thing that must never be out by a rounding */
+    check('every row\'s columns add up to its balance exactly',
+      all.json.data.items.every((r) => r.dues + r.extras + r.manual - r.spent === r.balance),
+      JSON.stringify(all.json.data.items
+        .filter((r) => r.dues + r.extras + r.manual - r.spent !== r.balance)
+        .map((r) => ({ code: r.code, d: r.dues, e: r.extras, m: r.manual, s: r.spent, b: r.balance }))
+        .slice(0, 3)));
+
+    /* and must agree with the statement read one worker at a time */
+    const busy = all.json.data.items.find((r) => r.movements > 0);
+    check('a worker with movements exists to check against', Boolean(busy),
+      JSON.stringify(all.json.data.items.map((r) => r.movements)));
+    const one = await call('GET', `/rental-workers/${busy.id}/ledger`, { token: tokens.owner });
+    check('the balance matches his own statement page, to the riyal',
+      one.json.data.totals.balance === busy.balance,
+      `${one.json.data?.totals?.balance} vs ${busy.balance}`);
+    check('and so does the number of movements',
+      one.json.data.lines.length === busy.movements,
+      `${one.json.data?.lines?.length} vs ${busy.movements}`);
+
+    /* «إجمالي المستحق للعمال» in the corner */
+    const meta = all.json.data.meta;
+    check('the total owed is given, for the whole filter and not just this page',
+      typeof meta.totalDue === 'number', JSON.stringify(meta));
+    check('and it is the sum of what every worker is owed',
+      meta.totalDue === meta.totalDues + meta.totalExtras + meta.totalManual - meta.totalSpent,
+      JSON.stringify({ due: meta.totalDue, dues: meta.totalDues, ex: meta.totalExtras,
+        man: meta.totalManual, spent: meta.totalSpent }));
+
+    const everyOne = await Promise.all(all.json.data.items.map((r) =>
+      call('GET', `/rental-workers/${r.id}/ledger`, { token: tokens.owner })));
+    const pageSum = everyOne.reduce((s, r) => s + r.json.data.totals.balance, 0);
+    check('the page\'s own rows agree with their statements one by one',
+      pageSum === all.json.data.items.reduce((s, r) => s + r.balance, 0),
+      String(pageSum));
+
+    /* the search box: name, code or iqama */
+    const byCode = await call('GET', `/rental-workers/statements?search=${busy.code}`,
+      { token: tokens.owner });
+    check('searching by code finds him',
+      byCode.json.data.items.some((r) => r.code === busy.code),
+      JSON.stringify(byCode.json.data.items.map((r) => r.code)));
+    const byName = await call('GET',
+      `/rental-workers/statements?search=${encodeURIComponent(busy.name.split(' ')[0])}`,
+      { token: tokens.owner });
+    check('and so does searching by name',
+      byName.json.data.items.some((r) => r.code === busy.code),
+      JSON.stringify(byName.json.data.items.map((r) => r.name)));
+    check('the total follows the search instead of staying the page total',
+      byCode.json.data.meta.totalDue === byCode.json.data.items
+        .reduce((s, r) => s + r.balance, 0),
+      `${byCode.json.data.meta.totalDue}`);
+
+    /* «كل الحالات» */
+    const active = await call('GET', '/rental-workers/statements?status=active',
+      { token: tokens.owner });
+    check('the status filter narrows the list',
+      active.json.data.items.every((r) => r.status === 'active'),
+      JSON.stringify(active.json.data.items.map((r) => r.status)));
+    check('and the counts per status come back for the tabs',
+      active.json.data.meta.byStatus && typeof active.json.data.meta.byStatus === 'object',
+      JSON.stringify(active.json.data?.meta?.byStatus));
+
+    /* a period */
+    const ranged = await call('GET', '/rental-workers/statements?from=2000-01-01&to=2000-12-31',
+      { token: tokens.owner });
+    check('a period with no movements in it shows zeros, not the whole statement',
+      ranged.json.data.items.every((r) => r.movements === 0 && r.balance === 0),
+      JSON.stringify(ranged.json.data.items.map((r) => r.balance).slice(0, 5)));
+    check('and the total for that period is zero too',
+      ranged.json.data.meta.totalDue === 0, String(ranged.json.data?.meta?.totalDue));
+    check('a range typed backwards is read the way it was meant',
+      (await call('GET', '/rental-workers/statements?from=2000-12-31&to=2000-01-01',
+        { token: tokens.owner })).json.data.meta.from === '2000-01-01');
+
+    /* extras not yet carried on */
+    const pend = await call('GET', '/rental-workers/statements?pending=1', { token: tokens.owner });
+    check('extras waiting to be carried on can be asked for',
+      pend.json.data.items.every((r) => typeof r.stagedExtras === 'number'),
+      JSON.stringify(pend.json.data.items.map((r) => r.stagedExtras).slice(0, 5)));
+    check('and they are NOT counted in the balance, since nobody is owed them yet',
+      pend.json.data.items.every((r) => r.dues + r.extras + r.manual - r.spent === r.balance),
+      'a staged extra leaked into a balance');
+    check('they are left out unless asked for, so the page costs one query',
+      all.json.data.items.every((r) => r.stagedExtras === undefined));
+
+    check('paging works', (await call('GET', '/rental-workers/statements?page=2',
+      { token: tokens.owner })).status === 200);
+    check('and a man who cannot see rental workers cannot read their statements',
+      (await call('GET', '/rental-workers/statements', { token: tokens.electrician }))
+        .status === 403);
+
+    /* the trap this route was one line away from */
+    check('`statements` is not mistaken for a worker id',
+      all.json.data.items.length > 0 && all.status === 200);
+  }
+
+  section('a statement line says why it exists, not just which way the money went');
+  {
+    const W = req('src/models/RentalWorker');
+    const worker = await W.findOne({ status: 'active' }).select('_id code').lean();
+
+    const line = await call('POST', `/rental-workers/${worker._id}/ledger`, {
+      token: tokens.owner,
+      body: { kind: 'credit', description: 'سلفة', amount: 500 },
+    });
+    check('a hand-entered line is recorded', line.status === 201,
+      `${line.status} ${line.json?.code || ''}`);
+
+    const fresh = await W.findById(worker._id).select('ledger').lean();
+    check('and is marked as typed in by hand, not guessed from its Arabic',
+      fresh.ledger.at(-1).source === 'manual', fresh.ledger.at(-1)?.source);
+
+    const after = await call('GET',
+      `/rental-workers/statements?search=${worker.code}`, { token: tokens.owner });
+    const r = after.json.data.items.find((x) => x.code === worker.code);
+    check('a hand-entered credit lands in `manual`, not in days worked',
+      r.manual >= 500 && r.dues === after.json.data.items
+        .find((x) => x.code === worker.code).dues,
+      JSON.stringify({ manual: r.manual, dues: r.dues }));
+
+    const sheetLines = fresh.ledger.filter((l) => l.sheet);
+    if (sheetLines.length) {
+      check('a line off an attendance sheet is marked as a day worked',
+        sheetLines.every((l) => (l.source || 'sheet') === 'sheet'),
+        JSON.stringify(sheetLines.map((l) => l.source)));
+      check('and those are the days counted, not every credit',
+        r.daysWorked === sheetLines.length, `${r.daysWorked} vs ${sheetLines.length}`);
+    }
+
+    const paid = await call('POST', `/rental-workers/${worker._id}/ledger`, {
+      token: tokens.owner,
+      body: { kind: 'debit', description: 'صرف', amount: 200 },
+    });
+    check('a debit is recorded', paid.status === 201);
+    const r2 = (await call('GET', `/rental-workers/statements?search=${worker.code}`,
+      { token: tokens.owner })).json.data.items.find((x) => x.code === worker.code);
+    check('it shows under what has been paid out, not as a negative credit',
+      r2.spent === r.spent + 200, `${r2.spent} vs ${r.spent}`);
+    check('and the balance moves by exactly that much',
+      r2.balance === r.balance - 200, `${r2.balance} vs ${r.balance}`);
+  }
+
+
+  section('a rental worker marked at one site is not locked out of every other day');
+  {
+    const W = req('src/models/RentalWorker');
+    const Sheet = req('src/models/RentalSheet');
+    const Proj = req('src/models/Project');
+
+    const mine = await call('GET', '/me/rentals', { token: tokens.engineer });
+    check('the list answers', mine.status === 200, `${mine.status} ${mine.json?.code}`);
+    check('and says which period it judged against',
+      mine.json.data.meta?.from && mine.json.data.meta?.to,
+      JSON.stringify(mine.json.data?.meta));
+    check('which with nothing asked for is today',
+      mine.json.data.meta.from === mine.json.data.meta.to,
+      JSON.stringify(mine.json.data.meta));
+
+    const man = mine.json.data.items.find((w) => w.status === 'active');
+    check('an active worker is there to test with', Boolean(man),
+      JSON.stringify(mine.json.data.items.map((w) => w.status)));
+    const site = man.projectId;
+
+    /* a day he worked HERE, long before the period being marked */
+    const old = '2026-01-05';
+    await Sheet.create({
+      code: `RS-OLD1`, project: site, fromKey: old, toKey: old,
+      rows: [{ worker: man.id, workerName: man.name, dailyRate: man.dailyRate, days: [old] }],
+      createdBy: (await req('src/models/User').findOne({ role: 'owner' }))._id,
+      status: 'approved',
+    });
+
+    const today = await call('GET', `/me/rentals?projectId=${site}`, { token: tokens.engineer });
+    const now = today.json.data.items.find((w) => w.id === man.id);
+    /*
+     * THE BUG: a day months gone, at this very site, used to come back
+     * as dupDate — and the app locked him out of every day after it.
+     */
+    check('a day marked outside the period is not reported as a clash',
+      now.dupDate === null && now.dupSite === null,
+      JSON.stringify({ dupDate: now.dupDate, dupSite: now.dupSite }));
+    check('so he can still be marked', now.canMark === true, String(now.blockedBy));
+
+    /* asking about the period that day IS in, at the same site */
+    const back = await call('GET',
+      `/me/rentals?projectId=${site}&from=${old}&to=${old}`, { token: tokens.engineer });
+    const same = back.json.data.items.find((w) => w.id === man.id);
+    check('and a day marked at THIS site is not a clash either, even in period',
+      same.dupDate === null, JSON.stringify({ d: same.dupDate, s: same.dupSite }));
+
+    /* now the real thing: the same day, a DIFFERENT site */
+    const other = await Proj.findOne({ _id: { $ne: site } });
+    check('a second project exists to clash with', Boolean(other));
+    await Sheet.create({
+      code: `RS-OTHER1`, project: other._id, fromKey: old, toKey: old,
+      rows: [{ worker: man.id, workerName: man.name, dailyRate: man.dailyRate, days: [old] }],
+      createdBy: (await req('src/models/User').findOne({ role: 'owner' }))._id,
+      status: 'pending',
+    });
+
+    const clash = await call('GET',
+      `/me/rentals?projectId=${site}&from=${old}&to=${old}`, { token: tokens.engineer });
+    const hit = clash.json.data.items.find((w) => w.id === man.id);
+    check('a day marked at ANOTHER site inside the period IS reported',
+      hit.dupDate === old && hit.dupSite === other.name,
+      JSON.stringify({ dupDate: hit.dupDate, dupSite: hit.dupSite }));
+    check('with the site id too, so the app need not match on a name',
+      String(hit.dupSiteId) === String(other._id), String(hit.dupSiteId));
+    check('and he is marked as blocked, with the reason named',
+      hit.canMark === false && hit.blockedBy === 'marked_elsewhere',
+      JSON.stringify({ canMark: hit.canMark, blockedBy: hit.blockedBy }));
+    check('every clashing day is listed, not just the first',
+      Array.isArray(hit.dupDays) && hit.dupDays.length === 1
+      && hit.dupDays[0].site === other.name,
+      JSON.stringify(hit.dupDays));
+
+    /* a pending sheet still claims the day — it is waiting on a signature,
+       not abandoned */
+    check('a sheet still waiting on a signature claims the day all the same',
+      hit.dupDate === old, 'a pending sheet let the day through');
+
+    /* ---- the POST must refuse it, so the phone is not the only guard ---- */
+    const refused = await call('POST', '/me/rentals/attendance', {
+      token: tokens.engineer,
+      body: { projectId: site, from: old, to: old, workers: [man.id] },
+    });
+    check('marking a day already taken by another site is refused',
+      refused.status === 409, `${refused.status} ${refused.json?.code}`);
+    check('with a code the app can switch on',
+      refused.json.code === 'MARKED_ELSEWHERE', refused.json?.code);
+    check('and the day and the site in the body, not just in the message',
+      Array.isArray(refused.json.errors)
+      && refused.json.errors.some((e) => e.dayKey === old && e.site === other.name),
+      JSON.stringify(refused.json.errors));
+    check('the message names them too, for a screen that just prints it',
+      (refused.json.message || '').includes(old)
+      && refused.json.message.includes(other.name), refused.json?.message);
+
+    /* a clean period goes through */
+    const clean = await call('POST', '/me/rentals/attendance', {
+      token: tokens.engineer,
+      body: { projectId: site, from: '2026-02-10', to: '2026-02-11', workers: [man.id] },
+    });
+    check('a period with no clash is accepted', clean.status === 201,
+      `${clean.status} ${clean.json?.code}`);
+
+    /* and the same days cannot then be marked twice at the same site */
+    const twice = await call('POST', '/me/rentals/attendance', {
+      token: tokens.engineer,
+      body: { projectId: site, from: '2026-02-10', to: '2026-02-11', workers: [man.id] },
+    });
+    check('and marking the same days again is refused, not paid twice',
+      twice.status === 409 && twice.json.code === 'ALREADY_MARKED',
+      `${twice.status} ${twice.json?.code}`);
+    check('the same-site clash says so, so the app can word it differently',
+      (twice.json.errors || []).every((e) => e.sameSite === true),
+      JSON.stringify(twice.json.errors));
+
+    /* ---- a worker whose appointment is not signed ---- */
+    const waiting = await W.create({
+      code: 'W-PEND1', name: 'بانتظار الاعتماد', job: 'عامل', dailyRate: 100,
+      project: site, status: 'pending',
+    });
+    const list = await call('GET', `/me/rentals?projectId=${site}`, { token: tokens.engineer });
+    const pend = list.json.data.items.find((w) => String(w.id) === String(waiting._id));
+    check('a worker awaiting appointment is listed, not hidden', Boolean(pend));
+    check('and the app is told he cannot be marked, and why',
+      pend.canMark === false && pend.blockedBy === 'pending_appointment',
+      JSON.stringify({ canMark: pend.canMark, blockedBy: pend.blockedBy }));
+
+    const tooSoon = await call('POST', '/me/rentals/attendance', {
+      token: tokens.engineer,
+      body: { projectId: site, from: '2026-03-01', to: '2026-03-01', workers: [String(waiting._id)] },
+    });
+    check('marking him is refused before his appointment is signed',
+      tooSoon.status >= 400, `${tooSoon.status} ${tooSoon.json?.code}`);
+    check('with its own code, not lumped in with «not on this site»',
+      tooSoon.json.code === 'APPOINTMENT_PENDING', tooSoon.json?.code);
+    check('and his name in the message, since the engineer picked several',
+      (tooSoon.json.message || '').includes('بانتظار الاعتماد'), tooSoon.json?.message);
+
+    /* a range typed backwards */
+    check('a period typed backwards is read the way it was meant',
+      (await call('GET', `/me/rentals?projectId=${site}&from=${old}&to=2026-01-01`,
+        { token: tokens.engineer })).json.data.meta.from === '2026-01-01');
+
+    await Sheet.deleteMany({ code: { $in: ['RS-OLD1', 'RS-OTHER1'] } });
+    await W.deleteOne({ _id: waiting._id });
+  }
+
+
+  section('a desk cannot send up a day the site already marked');
+  {
+    const Sheet = req('src/models/RentalSheet');
+    const W = req('src/models/RentalWorker');
+    const owner = await req('src/models/User').findOne({ role: 'owner' });
+
+    const man = await W.findOne({ status: 'active', project: { $ne: null } })
+      .select('_id name dailyRate project').lean();
+    const day = '2026-04-07';
+
+    /* the site marked him this morning */
+    const first = await Sheet.create({
+      code: 'RS-SITE1', project: man.project, fromKey: day, toKey: day,
+      rows: [{ worker: man._id, workerName: man.name, dailyRate: man.dailyRate, days: [day] }],
+      createdBy: owner._id, status: 'pending',
+    });
+
+    /* and a draft at the desk covering the same day */
+    const draft = await Sheet.create({
+      code: 'RS-DESK1', project: man.project, fromKey: day, toKey: day,
+      rows: [{ worker: man._id, workerName: man.name, dailyRate: man.dailyRate, days: [day] }],
+      createdBy: owner._id, status: 'draft',
+    });
+
+    check('two drafts overlapping is not yet a mistake — it opened fine',
+      Boolean(draft._id));
+
+    const sent = await call('POST', `/rental-attendance/${draft._id}/submit`, { token: tokens.owner });
+    check('but sending it up is refused, because the day is already claimed',
+      sent.status === 409, `${sent.status} ${sent.json?.code}`);
+    check('and it names the day, the man and the sheet holding it',
+      (sent.json.errors || []).some((e) => e.dayKey === day && e.sheet === 'RS-SITE1'),
+      JSON.stringify(sent.json.errors));
+
+    /* with the other sheet rejected, the day is free again */
+    await Sheet.updateOne({ _id: first._id }, { status: 'rejected' });
+    const retry = await call('POST', `/rental-attendance/${draft._id}/submit`, { token: tokens.owner });
+    check('a rejected sheet gives its days back, so the draft goes through',
+      retry.status === 201, `${retry.status} ${retry.json?.code}`);
+
+    await Sheet.deleteMany({ code: { $in: ['RS-SITE1', 'RS-DESK1'] } });
+  }
+
+
+  section('how a man is paid is not a closed list');
+  {
+    const made = await call('POST', '/users', {
+      token: tokens.owner,
+      body: {
+        name: 'مدفوع بالشيك', accountNumber: 'ACC-PAYT-1', role: 'employee',
+        jobTitle: 'عامل', payType: 'شيك', salary: 3000,
+      },
+    });
+    check('a man can be created with a pay type nobody coded in',
+      made.status === 201, `${made.status} ${made.json?.code}`);
+    check('and it is stored as sent, not swapped for «bank»',
+      made.json.data.user.payType === 'شيك', made.json.data?.user?.payType);
+
+    const id = made.json.data.user.id || made.json.data.user._id;
+    const moved = await call('PATCH', `/users/${id}`, {
+      token: tokens.owner, body: { payType: 'محفظة stc' },
+    });
+    check('it can be changed to another one just as freely',
+      moved.status === 200 && moved.json.data.user.payType === 'محفظة stc',
+      moved.json.data?.user?.payType);
+
+    const read = await call('GET', `/users/${id}`, { token: tokens.owner });
+    check('and it reads back the same', read.json.data.user.payType === 'محفظة stc',
+      read.json.data?.user?.payType);
+
+    check('employees can still be filtered by it',
+      (await call('GET', '/users?payType=' + encodeURIComponent('محفظة stc'),
+        { token: tokens.owner })).json.data.items.some((u) => String(u._id) === String(id)));
+
+    /* the list the client builds its box from */
+    const en = await call('GET', '/settings/enums', { token: tokens.owner });
+    check('the enums report the pay types actually in use',
+      Array.isArray(en.json.data.payTypes)
+      && en.json.data.payTypes.includes('محفظة stc'),
+      JSON.stringify(en.json.data?.payTypes));
+    check('with the two the system has always known still there',
+      en.json.data.payTypes.includes('bank') && en.json.data.payTypes.includes('cash'),
+      JSON.stringify(en.json.data?.payTypes));
+    check('and no duplicates, however many men share one',
+      new Set(en.json.data.payTypes).size === en.json.data.payTypes.length,
+      JSON.stringify(en.json.data?.payTypes));
+
+    check('a man created with none still falls back to the usual',
+      (await call('POST', '/users', { token: tokens.owner,
+        body: { name: 'بلا طريقة', accountNumber: 'ACC-PAYT-2', role: 'employee', jobTitle: 'عامل' } }))
+        .json.data.user.payType === 'bank');
+
+    await req('src/models/User').deleteMany({ accountNumber: { $in: ['ACC-PAYT-1', 'ACC-PAYT-2'] } });
+  }
+
+  section('a message is a conversation, not one line each way');
+  {
+    const Usr = req('src/models/User');
+    /* the electrician, because the suite already holds a token for him */
+    const man = await Usr.findOne({ accountNumber: '2311904476' }).select('_id name').lean();
+
+    const sent = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: { type: 'letter', subject: 'خطاب للمحادثة', body: 'السلام عليكم ورحمة الله',
+        target: 'users', users: [String(man._id)], needsReply: true },
+    });
+    check('a letter goes out to one man', sent.status === 201,
+      `${sent.status} ${sent.json?.code}`);
+    const msgId = sent.json.data.message?._id || sent.json.data.message?.id || sent.json.data.id;
+
+    /* he answers more than once — the thing that was said not to work */
+    const tok = tokens.electrician;
+    const first = await call('POST', `/me/inbox/${msgId}/reply`,
+      { token: tok, body: { reply: 'وعليكم السلام' } });
+    check('he can answer', first.status === 200, `${first.status} ${first.json?.code}`);
+    const second = await call('POST', `/me/inbox/${msgId}/reply`,
+      { token: tok, body: { reply: 'وعندي سؤال كمان' } });
+    check('and answer AGAIN, instead of being held to one message',
+      second.status === 200, `${second.status} ${second.json?.code}`);
+    const third = await call('POST', `/me/inbox/${msgId}/reply`,
+      { token: tok, body: { reply: 'والثالثة' } });
+    check('and again', third.status === 200, `${third.status} ${third.json?.code}`);
+    check('his own screen shows all three, oldest first',
+      third.json.data.thread.length === 3
+      && third.json.data.thread[0].reply === 'وعليكم السلام'
+      && third.json.data.thread[2].reply === 'والثالثة',
+      JSON.stringify(third.json.data.thread.map((t) => t.reply)));
+
+    /* THE BUG: the desk's dialog showed one line because only the first
+       answer was ever rendered for it */
+    const seen = await call('GET', `/messages/${msgId}`, { token: tokens.owner });
+    check('and the desk sees every one of them, not just the first',
+      seen.json.data.conversations[0].thread.length === 3,
+      JSON.stringify(seen.json.data.conversations?.[0]?.thread?.map((t) => t.reply)));
+    check('with a count and a last line, for a list that shows neither in full',
+      seen.json.data.conversations[0].count === 3
+      && seen.json.data.conversations[0].lastReply === 'والثالثة',
+      JSON.stringify({ c: seen.json.data.conversations[0].count,
+        l: seen.json.data.conversations[0].lastReply }));
+    check('the first answer is still singled out — that is what closes a warning',
+      seen.json.data.conversations[0].reply === 'وعليكم السلام'
+      && Boolean(seen.json.data.conversations[0].repliedAt),
+      JSON.stringify(seen.json.data.conversations[0].reply));
+    check('each line says who wrote it',
+      seen.json.data.conversations[0].thread.every((t) => t.name),
+      JSON.stringify(seen.json.data.conversations[0].thread.map((t) => t.name)));
+
+    /* and the desk writes back */
+    const back = await call('POST', `/messages/${msgId}/reply`, {
+      token: tokens.owner, body: { reply: 'تمام، كلمني بكرة', to: String(man._id) },
+    });
+    check('the desk can write back into his conversation', back.status === 201,
+      JSON.stringify(back.json));
+    check('and the line joins the same conversation, now four long',
+      back.json.data.conversations[0].thread.length === 4,
+      String(back.json.data.conversations?.[0]?.thread?.length));
+
+    const his = await call('GET', `/me/inbox/${msgId}`, { token: tok });
+    check('he sees it on his phone',
+      his.json.data.thread.length === 4
+      && his.json.data.thread[3].reply === 'تمام، كلمني بكرة',
+      JSON.stringify(his.json.data.thread.map((t) => t.reply)));
+    check('and it reads as theirs to him, not as his own',
+      his.json.data.thread[3].mine === false
+      && his.json.data.thread[0].mine === true,
+      JSON.stringify(his.json.data.thread.map((t) => t.mine)));
+
+    check('replying to nobody on the message is refused',
+      (await call('POST', `/messages/${msgId}/reply`, { token: tokens.owner,
+        body: { reply: 'لا أحد', to: '60a000000000000000000000' } })).json.code === 'BAD_RECIPIENT');
+    check('and an empty reply is refused',
+      (await call('POST', `/messages/${msgId}/reply`, { token: tokens.owner,
+        body: { reply: '   ' } })).status >= 400);
+  }
+
+
+  section('extending a leave comes off the balance');
+  {
+    const Usr = req('src/models/User');
+    const Lv = req('src/models/Leave');
+    const man = await Usr.findOne({ status: 'active', shift: { $ne: null } })
+      .select('_id code').lean();
+    const bal = (y) => call('GET', `/leaves/balance/${man._id}?year=${y}`, { token: tokens.owner });
+
+    /* a clean year of his own, so nothing else is in the way */
+    await Lv.deleteMany({ user: man._id, fromKey: { $gte: '2031-01-01', $lte: '2031-12-31' } });
+    await call('PUT', `/leaves/balance/${man._id}`,
+      { token: tokens.owner, body: { year: 2031, entitlement: { annual: 30 } } });
+
+    const start = await bal(2031);
+    check('he starts the year on his full allowance',
+      start.json.data.remaining.annual === 30 && start.json.data.used.annual === 0,
+      JSON.stringify({ r: start.json.data.remaining, u: start.json.data.used.annual }));
+
+    const made = await call('POST', '/leaves', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'annual',
+        fromKey: '2031-05-01', toKey: '2031-05-10', reason: 'سنوية' },
+    });
+    check('a ten-day leave is recorded', made.status === 201,
+      `${made.status} ${made.json?.code}`);
+    const id = made.json.data.leave._id;
+
+    const after = await bal(2031);
+    check('ten days come off at once, by the leave simply existing',
+      after.json.data.used.annual === 10 && after.json.data.remaining.annual === 20,
+      JSON.stringify({ used: after.json.data.used.annual, left: after.json.data.remaining.annual }));
+
+    /* THE QUESTION: does extending take the extra days off too */
+    const ext = await call('POST', `/leaves/${id}/extend`, {
+      token: tokens.owner,
+      body: { days: 7, toKey: '2031-05-17', reason: 'تأجيل السفر' },
+    });
+    check('the leave extends by seven days', ext.status === 200 && ext.json.data.added === 7,
+      `${ext.status} ${ext.json?.code} added=${ext.json.data?.added}`);
+
+    const grown = await bal(2031);
+    check('and SEVEN MORE come off the balance, not just the original ten',
+      grown.json.data.used.annual === 17 && grown.json.data.remaining.annual === 13,
+      JSON.stringify({ used: grown.json.data.used.annual, left: grown.json.data.remaining.annual }));
+
+    check('the extension answers with the new balance, so no second call is needed',
+      ext.json.data.balance?.used?.annual === 17
+      && ext.json.data.balance?.remaining?.annual === 13,
+      JSON.stringify(ext.json.data?.balance?.remaining));
+    check('and it agrees with the balance endpoint exactly',
+      ext.json.data.balance.remaining.annual === grown.json.data.remaining.annual,
+      `${ext.json.data.balance.remaining.annual} vs ${grown.json.data.remaining.annual}`);
+
+    /* extending twice keeps taking */
+    const twice = await call('POST', `/leaves/${id}/extend`,
+      { token: tokens.owner, body: { days: 3 } });
+    check('extending again takes three more',
+      twice.json.data.balance.used.annual === 20
+      && twice.json.data.balance.remaining.annual === 10,
+      JSON.stringify(twice.json.data?.balance?.used));
+
+    /* a man can be extended past what he is owed — and the overrun shows */
+    const over = await call('POST', `/leaves/${id}/extend`,
+      { token: tokens.owner, body: { days: 15 } });
+    check('he can be extended past his allowance — HR may still grant it',
+      over.status === 200, `${over.status} ${over.json?.code}`);
+    check('but the overrun is shown rather than clamped away at zero',
+      over.json.data.balance.remaining.annual === 0
+      && over.json.data.balance.remaining.annualRaw === -5,
+      JSON.stringify(over.json.data.balance.remaining));
+
+    /* coming back early hands them back */
+    const back = await call('POST', `/leaves/${id}/return`,
+      { token: tokens.owner, body: { returnKey: '2031-05-11' } });
+    check('coming back early is accepted', back.status === 200,
+      `${back.status} ${back.json?.code}`);
+    check('and the unused days go straight back onto the balance',
+      back.json.data.balance.used.annual === 10
+      && back.json.data.balance.remaining.annual === 20,
+      JSON.stringify(back.json.data?.balance?.used));
+
+    /* cancelling returns the lot */
+    const gone = await call('POST', `/leaves/${id}/cancel`,
+      { token: tokens.owner, body: { reason: 'ألغيت' } });
+    check('cancelling gives every day back', gone.status === 200
+      && gone.json.data.balance.used.annual === 0
+      && gone.json.data.balance.remaining.annual === 30,
+      JSON.stringify(gone.json.data?.balance?.used));
+
+    /* an extension that crosses the new year is charged where it lands */
+    const dec = await call('POST', '/leaves', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'annual',
+        fromKey: '2031-12-28', toKey: '2031-12-31' },
+    });
+    check('a leave at the end of December is recorded', dec.status === 201,
+      `${dec.status} ${dec.json?.code}`);
+    await call('POST', `/leaves/${dec.json.data.leave._id}/extend`,
+      { token: tokens.owner, body: { days: 5 } });
+
+    const y31 = await bal(2031);
+    const y32 = await bal(2032);
+    check('December keeps only its own four days',
+      y31.json.data.used.annual === 4, String(y31.json.data.used.annual));
+    check('and the five that ran into January are charged to January',
+      y32.json.data.used.annual === 5, String(y32.json.data.used.annual));
+
+    await Lv.deleteMany({ user: man._id, fromKey: { $gte: '2031-01-01' } });
+    await call('PUT', `/leaves/balance/${man._id}`,
+      { token: tokens.owner, body: { year: 2031, entitlement: { annual: null } } });
+  }
+
+
+  section('everybody\'s leave balance on one page');
+  {
+    const year = new Date().getUTCFullYear();
+    const all = await call('GET', `/leaves/balances?year=${year}`, { token: tokens.owner });
+    check('the balances answer', all.status === 200, `${all.status} ${all.json?.code}`);
+    check('as an array of employees, not one at a time',
+      Array.isArray(all.json.data.items) && all.json.data.items.length > 1,
+      String(all.json.data?.items?.length));
+
+    const row = all.json.data.items[0];
+    check('each row has the same shape as a man\'s own balance page',
+      row.year === year && row.user && row.entitlement && row.used && row.remaining
+      && typeof row.leaves === 'number',
+      JSON.stringify(Object.keys(row)));
+    check('including every kind of leave, not only annual',
+      'annual' in row.used && Object.keys(row.used).length > 1,
+      JSON.stringify(row.used));
+    check('and what is left, both clamped and raw',
+      typeof row.remaining.annual === 'number'
+      && typeof row.remaining.annualRaw === 'number',
+      JSON.stringify(row.remaining));
+    check('with the name and code a list needs',
+      row.user.code && row.user.name && 'jobTitle' in row.user,
+      JSON.stringify(row.user));
+
+    /* THE THING THAT MUST NEVER DRIFT: a row here and that man's own page */
+    const busy = all.json.data.items.find((r) => r.used.annual > 0) || all.json.data.items[0];
+    const one = await call('GET', `/leaves/balance/${busy.user.id}?year=${year}`,
+      { token: tokens.owner });
+    check('a row agrees with that man\'s own balance page, field for field',
+      one.json.data.entitlement.annual === busy.entitlement.annual
+      && one.json.data.remaining.annual === busy.remaining.annual
+      && one.json.data.remaining.annualRaw === busy.remaining.annualRaw
+      && one.json.data.used.annual === busy.used.annual
+      && one.json.data.leaves === busy.leaves,
+      JSON.stringify({ list: busy.remaining, own: one.json.data.remaining }));
+    check('and so does where his allowance came from',
+      one.json.data.entitlement.source === busy.entitlement.source
+      && one.json.data.entitlement.contract === busy.entitlement.contract,
+      JSON.stringify({ l: busy.entitlement, o: one.json.data.entitlement }));
+
+    /* the totals in the corner */
+    const meta = all.json.data.meta;
+    check('the totals cover the whole filter, not just this page',
+      meta.employees === all.json.data.pagination.total,
+      `${meta.employees} vs ${all.json.data.pagination?.total}`);
+    check('and they add up what every row holds',
+      typeof meta.totalRemaining === 'number' && typeof meta.totalUsed === 'number'
+      && typeof meta.totalEntitlement === 'number',
+      JSON.stringify(meta));
+    check('entitlement minus used is what is left, across the company',
+      meta.totalEntitlement - meta.totalUsed === meta.totalRemaining,
+      JSON.stringify({ e: meta.totalEntitlement, u: meta.totalUsed, r: meta.totalRemaining }));
+    check('it counts the men who have taken none',
+      typeof meta.untouched === 'number' && meta.untouched >= 0, String(meta.untouched));
+    check('and the men who have taken more than they are owed',
+      typeof meta.overrun === 'number', String(meta.overrun));
+
+    /* a change shows up at once, because nothing is stored */
+    const man = all.json.data.items.find((r) => r.user.status === 'active');
+    await call('PUT', `/leaves/balance/${man.user.id}`,
+      { token: tokens.owner, body: { year, entitlement: { annual: 44 } } });
+    const again = await call('GET', `/leaves/balances?year=${year}&search=${man.user.code}`,
+      { token: tokens.owner });
+    check('changing a man\'s allowance shows on the list immediately',
+      again.json.data.items[0].entitlement.annual === 44,
+      String(again.json.data.items?.[0]?.entitlement?.annual));
+    check('and the list says the figure is his own, not the company default',
+      again.json.data.items[0].entitlement.source === 'year',
+      again.json.data.items?.[0]?.entitlement?.source);
+    await call('PUT', `/leaves/balance/${man.user.id}`,
+      { token: tokens.owner, body: { year, entitlement: { annual: null } } });
+
+    /* searching and sorting, which is what the screen is for */
+    const found = await call('GET', `/leaves/balances?search=${man.user.code}`,
+      { token: tokens.owner });
+    check('it can be searched by code',
+      found.json.data.items.length === 1 && found.json.data.items[0].user.code === man.user.code,
+      JSON.stringify(found.json.data.items.map((r) => r.user.code)));
+    check('and the totals follow the search instead of staying the company total',
+      found.json.data.meta.employees === 1, String(found.json.data.meta?.employees));
+
+    const byLeast = await call('GET', `/leaves/balances?sort=remaining`, { token: tokens.owner });
+    const left = byLeast.json.data.items.map((r) => r.remaining.annualRaw);
+    check('sorting by what is left puts the emptiest first',
+      left.every((n, i) => i === 0 || left[i - 1] <= n), JSON.stringify(left.slice(0, 6)));
+
+    const byUsed = await call('GET', `/leaves/balances?sort=used`, { token: tokens.owner });
+    const used = byUsed.json.data.items.map((r) => r.used.annual);
+    check('and sorting by what is taken puts the heaviest first',
+      used.every((n, i) => i === 0 || used[i - 1] >= n), JSON.stringify(used.slice(0, 6)));
+
+    check('a year nobody has taken leave in shows full balances',
+      (await call('GET', '/leaves/balances?year=2035', { token: tokens.owner }))
+        .json.data.items.every((r) => r.used.annual === 0));
+    check('paging works',
+      (await call('GET', '/leaves/balances?page=2', { token: tokens.owner })).status === 200);
+    check('and a man who cannot see leave cannot read everyone\'s balance',
+      (await call('GET', '/leaves/balances', { token: tokens.electrician })).status === 403);
+  }
+
+
+  section('one account, one phone');
+  {
+    const Usr = req('src/models/User');
+    const Rq = req('src/models/Request');
+    const ID = '2298345521';               // the engineer — a mobile role
+    const login = (body) => call('POST', '/auth/login',
+      { body: { identifier: ID, password: PW, ...body } });
+
+    const clean = async () => {
+      await Usr.updateOne({ accountNumber: ID }, { $unset: { device: '' } });
+      await Rq.deleteMany({ type: 'device' });
+    };
+    await clean();
+
+    /* ---- 1. no phone on the account: ask the admin, and let him in ---- */
+    const first = await login({ device_name: 'postman', device_id: '42546345' });
+    check('a man with no phone on his account still signs in',
+      first.status === 200 && Boolean(first.json.data.token),
+      `${first.status} ${first.json?.code}`);
+    check('and a request goes to the administration for him',
+      first.json.data.deviceNotice?.code === 'DEVICE_PENDING_APPROVAL'
+      && /^DV-/.test(first.json.data.deviceNotice?.requestCode || ''),
+      JSON.stringify(first.json.data?.deviceNotice));
+    check('which really exists, not just in the answer',
+      Boolean(await Rq.findOne({ type: 'device', status: 'pending' })));
+    check('the phone is held pending, not bound behind the owner\'s back',
+      (await Usr.findOne({ accountNumber: ID }).lean()).device.status === 'pending',
+      (await Usr.findOne({ accountNumber: ID }).lean()).device?.status);
+
+    /* signing in again from the SAME phone must not ask twice */
+    const again = await login({ device_name: 'postman', device_id: '42546345' });
+    check('signing in again from that phone works', again.status === 200);
+    check('and does NOT put a second request in front of the owner',
+      again.json.data.deviceNotice?.alreadyAsked === true
+      && await Rq.countDocuments({ type: 'device', status: 'pending' }) === 1,
+      String(await Rq.countDocuments({ type: 'device', status: 'pending' })));
+    check('it is the same request, by code',
+      again.json.data.deviceNotice.requestCode === first.json.data.deviceNotice.requestCode,
+      `${again.json.data.deviceNotice?.requestCode} vs ${first.json.data.deviceNotice?.requestCode}`);
+
+    /* ---- 2. the phone is approved and bound ---- */
+    const open = await Rq.findOne({ type: 'device', status: 'pending' });
+    const approved = await call('POST', `/requests/${open._id}/approve`,
+      { token: tokens.owner, body: { note: 'تم' } });
+    check('the owner can sign it', approved.status === 200,
+      `${approved.status} ${approved.json?.code}`);
+    const bound = await Usr.findOne({ accountNumber: ID }).lean();
+    check('approving it binds the phone', bound.device.status === 'bound'
+      && bound.device.deviceId === '42546345',
+      JSON.stringify(bound.device));
+
+    /* ---- 3. same account, same phone: straight in, no fuss ---- */
+    const same = await login({ device_name: 'postman', device_id: '42546345' });
+    check('the same man on the same phone signs in normally',
+      same.status === 200 && Boolean(same.json.data.token),
+      `${same.status} ${same.json?.code}`);
+    check('with nothing to say about devices',
+      same.json.data.deviceNotice === null,
+      JSON.stringify(same.json.data?.deviceNotice));
+
+    /* ---- 4. a DIFFERENT phone: refused, and asked for ---- */
+    const other = await login({ device_name: 'iPhone 15', device_id: 'STOLEN-999' });
+    check('a new phone on a bound account is REFUSED', other.status === 401,
+      `${other.status} ${other.json?.code}`);
+    check('with a code the app can switch on',
+      other.json.code === 'DEVICE_NOT_REGISTERED', other.json?.code);
+    check('and no token — the account does not quietly move handsets',
+      !other.json.data?.token, JSON.stringify(other.json.data));
+    check('the message tells him what is happening, in his own language',
+      /تفعيل/.test(other.json.message || ''), other.json?.message);
+    check('and a request for the new phone is raised anyway',
+      /^DV-/.test(other.json.errors?.[0]?.requestCode || ''),
+      JSON.stringify(other.json.errors));
+    check('which names the phone he is holding',
+      other.json.errors[0].message === 'STOLEN-999', other.json.errors?.[0]?.message);
+
+    const pend = await Usr.findOne({ accountNumber: ID }).lean();
+    check('the old phone stays bound until somebody signs for the new one',
+      pend.device.deviceId === '42546345' && pend.device.pendingDeviceId === 'STOLEN-999',
+      JSON.stringify(pend.device));
+
+    /* asking from a THIRD phone replaces the pending one, not stacks on it */
+    const third = await login({ device_name: 'Galaxy', device_id: 'THIRD-1' });
+    check('a third phone is refused too', third.status === 401);
+    check('and only ONE device request is ever waiting on the owner',
+      await Rq.countDocuments({ type: 'device', status: 'pending' }) === 1,
+      String(await Rq.countDocuments({ type: 'device', status: 'pending' })));
+    check('for the phone he is actually holding now',
+      (await Rq.findOne({ type: 'device', status: 'pending' }).lean()).payload.deviceId === 'THIRD-1');
+
+    /* ---- the shapes the clients actually send ---- */
+    check('the nested `device` shape still works, as older builds send it',
+      (await login({ device: { deviceId: '42546345', model: 'postman' } })).status === 200);
+    check('and a login with no phone at all is left alone',
+      (await login({})).status === 200);
+
+    /* ---- a desk account is not a phone ---- */
+    const deskLogin = await call('POST', '/auth/login',
+      { body: { identifier: 'owner@najm.sa', password: PW,
+        device_id: 'ANY-DESK', device_name: 'chrome' } });
+    check('binding does not apply to an owner at a desk', deskLogin.status === 200,
+      `${deskLogin.status} ${deskLogin.json?.code}`);
+
+    await clean();
+  }
+
+
+  section('a statement reads in the order things happened');
+  {
+    const W = req('src/models/RentalWorker');
+    const man = await W.findOne({ status: 'active' }).select('_id code').lean();
+    const day = '2030-06-01';
+
+    /* six lines on ONE day — the case that was coming out in whatever
+       order the engine's sort made of a comparator that never said
+       "equal" */
+    const wrote = [];
+    for (const [i, text] of ['أولى', 'ثانية', 'ثالثة', 'رابعة', 'خامسة', 'سادسة'].entries()) {
+      const r = await call('POST', `/rental-workers/${man._id}/ledger`, {
+        token: tokens.owner,
+        body: { kind: i === 3 ? 'debit' : 'credit', description: text, amount: 10 * (i + 1), date: day },
+      });
+      wrote.push({ text, ok: r.status === 201 });
+    }
+    check('six lines are written on one day', wrote.every((w) => w.ok),
+      JSON.stringify(wrote));
+
+    const desc = await call('GET', `/rental-workers/${man._id}/ledger`, { token: tokens.owner });
+    const mine = desc.json.data.lines.filter((l) => l.date === day).map((l) => l.description);
+    check('the newest of the day comes first, not an arbitrary one',
+      JSON.stringify(mine) === JSON.stringify(['سادسة', 'خامسة', 'رابعة', 'ثالثة', 'ثانية', 'أولى']),
+      JSON.stringify(mine));
+
+    const asc = await call('GET', `/rental-workers/${man._id}/ledger?order=asc`,
+      { token: tokens.owner });
+    const fwd = asc.json.data.lines.filter((l) => l.date === day).map((l) => l.description);
+    check('and asc reads it forwards, the way a ledger is printed',
+      JSON.stringify(fwd) === JSON.stringify(['أولى', 'ثانية', 'ثالثة', 'رابعة', 'خامسة', 'سادسة']),
+      JSON.stringify(fwd));
+    check('which is exactly the other order reversed',
+      JSON.stringify(fwd) === JSON.stringify([...mine].reverse()));
+
+    check('the whole statement is still newest-day first',
+      desc.json.data.lines.every((l, i) => i === 0 || desc.json.data.lines[i - 1].date >= l.date),
+      JSON.stringify(desc.json.data.lines.map((l) => l.date)));
+    check('and the order it used is reported',
+      desc.json.data.order === 'desc' && asc.json.data.order === 'asc',
+      `${desc.json.data?.order} / ${asc.json.data?.order}`);
+
+    /* the running balance down the page */
+    check('each line carries the balance as it stood after it',
+      desc.json.data.lines[0].balanceAfter === desc.json.data.totals.balance,
+      `${desc.json.data.lines[0]?.balanceAfter} vs ${desc.json.data.totals.balance}`);
+    check('and forwards it ends on the same figure',
+      asc.json.data.lines.at(-1).balanceAfter === asc.json.data.totals.balance,
+      `${asc.json.data.lines.at(-1)?.balanceAfter} vs ${asc.json.data.totals.balance}`);
+
+    /* a timestamp must not be stored where a day belongs */
+    const stamped = await call('POST', `/rental-workers/${man._id}/ledger`, {
+      token: tokens.owner,
+      body: { kind: 'credit', description: 'بطابع زمني', amount: 5,
+        date: '2030-06-02T20:13:29.537Z' },
+    });
+    check('a client sending a full timestamp has it cut back to the day',
+      stamped.status === 201 && stamped.json.data.line.date === '2030-06-02',
+      stamped.json.data?.line?.date);
+    check('and a date that is not a date is refused',
+      (await call('POST', `/rental-workers/${man._id}/ledger`, { token: tokens.owner,
+        body: { kind: 'credit', description: 'س', amount: 5, date: 'الثلاثاء' } }))
+        .json.code === 'BAD_DATE');
+
+    await W.updateOne({ _id: man._id },
+      { $pull: { ledger: { date: { $in: [day, '2030-06-02'] } } } });
+  }
+
+  section('a line can be taken off a statement');
+  {
+    const W = req('src/models/RentalWorker');
+    const man = await W.findOne({ status: 'active' }).select('_id code').lean();
+
+    const added = await call('POST', `/rental-workers/${man._id}/ledger`, {
+      token: tokens.owner,
+      body: { kind: 'credit', description: 'سلفة بالخطأ', amount: 300, date: '2030-07-01' },
+    });
+    check('a line is added', added.status === 201, `${added.status} ${added.json?.code}`);
+    const lineId = added.json.data.line._id;
+    const after = added.json.data.balance;
+
+    const gone = await call('DELETE', `/rental-workers/${man._id}/ledger/${lineId}`,
+      { token: tokens.owner });
+    check('it can be deleted', gone.status === 200, `${gone.status} ${gone.json?.code}`);
+    check('and the balance gives back exactly what it was worth',
+      gone.json.data.balance === after - 300 && gone.json.data.change === -300,
+      JSON.stringify({ was: gone.json.data.was, now: gone.json.data.balance,
+        change: gone.json.data.change }));
+    check('the answer hands back the line, so an error can be re-entered',
+      gone.json.data.removed.description === 'سلفة بالخطأ'
+      && gone.json.data.removed.amount === 300,
+      JSON.stringify(gone.json.data.removed));
+    check('it is really off the statement',
+      !(await call('GET', `/rental-workers/${man._id}/ledger`, { token: tokens.owner }))
+        .json.data.lines.some((l) => String(l._id) === String(lineId)));
+    check('deleting it twice says it is not there, rather than pretending',
+      (await call('DELETE', `/rental-workers/${man._id}/ledger/${lineId}`,
+        { token: tokens.owner })).json.code === 'LINE_NOT_FOUND');
+
+    /* a debit removed RAISES what he is owed */
+    const paid = await call('POST', `/rental-workers/${man._id}/ledger`, {
+      token: tokens.owner,
+      body: { kind: 'debit', description: 'صرف بالخطأ', amount: 120, date: '2030-07-02' },
+    });
+    const un = await call('DELETE', `/rental-workers/${man._id}/ledger/${paid.json.data.line._id}`,
+      { token: tokens.owner });
+    check('removing a payment raises what he is owed, not lowers it',
+      un.json.data.change === 120, String(un.json.data?.change));
+
+    /* ---- what must NOT be deletable ---- */
+    const fromSheet = await W.findOne({ 'ledger.source': 'sheet' }).select('_id ledger').lean();
+    if (fromSheet) {
+      const line = fromSheet.ledger.find((l) => l.source === 'sheet');
+      const refused = await call('DELETE',
+        `/rental-workers/${fromSheet._id}/ledger/${line._id}`, { token: tokens.owner });
+      check('a line off an approved attendance sheet is NOT deletable',
+        refused.status === 409 && refused.json.code === 'LINE_NOT_MANUAL',
+        `${refused.status} ${refused.json?.code}`);
+      check('and it says where it came from, so the man knows what to undo',
+        refused.json.errors?.[0]?.message === 'sheet', JSON.stringify(refused.json.errors));
+      check('the line is still there afterwards',
+        (await W.findById(fromSheet._id).select('ledger').lean())
+          .ledger.some((l) => String(l._id) === String(line._id)));
+    } else {
+      check('a sheet-sourced line existed to protect', false, 'none found');
+    }
+
+    check('a worker who does not exist says so',
+      (await call('DELETE', `/rental-workers/60a000000000000000000000/ledger/${lineId}`,
+        { token: tokens.owner })).status === 404);
+    check('and a man who cannot edit rental workers cannot strike lines off',
+      (await call('DELETE', `/rental-workers/${man._id}/ledger/${lineId}`,
+        { token: tokens.electrician })).status === 403);
+
+    await W.updateOne({ _id: man._id },
+      { $pull: { ledger: { date: { $in: ['2030-07-01', '2030-07-02'] } } } });
+  }
+
+
+  section('what the men have written in from the phone');
+  {
+    const Usr = req('src/models/User');
+    const man = await Usr.findOne({ accountNumber: '2311904476' })
+      .select('_id code name').lean();
+
+    /* he writes to the administration from his phone */
+    const wrote = await call('POST', '/me/inbox', {
+      token: tokens.electrician,
+      body: { subject: 'طلب سلفة على الراتب', body: 'أحتاج سلفة على راتب هذا الشهر' },
+    });
+    check('a man can write to the administration', wrote.status === 201,
+      `${wrote.status} ${wrote.json?.code}`);
+    const id = wrote.json.data.message.id;
+
+    const inbox = await call('GET', '/messages/incoming', { token: tokens.owner });
+    check('the dashboard can read what came in', inbox.status === 200,
+      `${inbox.status} ${inbox.json?.code}`);
+    const row = inbox.json.data.items.find((r) => String(r.id) === String(id));
+    check('his letter is on the list', Boolean(row),
+      JSON.stringify(inbox.json.data.items.map((r) => r.subject)));
+
+    /* the row the screen draws */
+    check('it carries who wrote it, with his code and his trade',
+      row.from.code === man.code && row.from.name === man.name && 'jobTitle' in row.from,
+      JSON.stringify(row.from));
+    check('and the subject and when it arrived',
+      row.subject === 'طلب سلفة على الراتب' && Boolean(row.createdAt),
+      JSON.stringify({ s: row.subject, at: row.createdAt }));
+    check('nobody has answered it yet, and the list says so',
+      row.answered === false && row.replies === 0 && row.awaitingUs === true,
+      JSON.stringify({ a: row.answered, n: row.replies, w: row.awaitingUs }));
+
+    /* ONLY what came in — not what the administration sent out */
+    const sent = await call('POST', '/messages', {
+      token: tokens.owner,
+      body: { type: 'circular', subject: 'تعميم من الإدارة', body: 'إلى جميع العاملين',
+        target: 'all' },
+    });
+    check('the administration sends a circular out', sent.status === 201);
+    const after = await call('GET', '/messages/incoming', { token: tokens.owner });
+    check('which does NOT appear on the incoming list',
+      !after.json.data.items.some((r) => r.subject === 'تعميم من الإدارة'),
+      JSON.stringify(after.json.data.items.map((r) => r.subject)));
+    check('every row on it was written by a man on a phone',
+      after.json.data.items.every((r) => ['employee', 'engineer', 'supervisor']
+        .includes(r.from.role)),
+      JSON.stringify(after.json.data.items.map((r) => r.from.role)));
+
+    /* the administration answers, and the badges move */
+    await call('POST', `/messages/${id}/reply`,
+      { token: tokens.owner, body: { reply: 'رفض' } });
+    const answered = await call('GET', '/messages/incoming', { token: tokens.owner });
+    const r2 = answered.json.data.items.find((x) => String(x.id) === String(id));
+    check('once answered the row says «تم الرد»',
+      r2.answered === true && r2.awaitingUs === false,
+      JSON.stringify({ a: r2.answered, w: r2.awaitingUs }));
+    check('it counts the conversation', r2.replies === 1, String(r2.replies));
+    check('and shows the last line, which is what the row previews',
+      r2.lastReply === 'رفض' && Boolean(r2.lastReplyAt) && Boolean(r2.lastReplyBy),
+      JSON.stringify({ l: r2.lastReply, by: r2.lastReplyBy }));
+
+    /* he writes back — his own line counts too, but it is not an answer */
+    await call('POST', `/me/messages/${id}/reply`,
+      { token: tokens.electrician, body: { reply: 'طيب ممكن أعرف السبب؟' } });
+    const r3 = (await call('GET', '/messages/incoming', { token: tokens.owner }))
+      .json.data.items.find((x) => String(x.id) === String(id));
+    check('his reply joins the count', r3.replies === 2, String(r3.replies));
+    check('and the row shows HIS line last, since he spoke last',
+      r3.lastReply === 'طيب ممكن أعرف السبب؟', r3.lastReply);
+    check('it still counts as answered — somebody from the desk did reply',
+      r3.answered === true, String(r3.answered));
+
+    /* the tabs */
+    const meta = (await call('GET', '/messages/incoming', { token: tokens.owner })).json.data.meta;
+    check('the tab bar gets a count per kind',
+      meta.byType && typeof meta.byType.letter === 'number', JSON.stringify(meta.byType));
+    check('and «فيها ردود» has its own count',
+      typeof meta.withReplies === 'number' && meta.withReplies >= 1, String(meta.withReplies));
+    check('with the ones still waiting on us counted separately',
+      typeof meta.awaitingUs === 'number', String(meta.awaitingUs));
+
+    const onlyReplied = await call('GET', '/messages/incoming?replied=1', { token: tokens.owner });
+    check('the «فيها ردود» tab shows only answered ones',
+      onlyReplied.json.data.items.every((r) => r.answered),
+      JSON.stringify(onlyReplied.json.data.items.map((r) => r.answered)));
+    const waiting = await call('GET', '/messages/incoming?replied=0', { token: tokens.owner });
+    check('and the other side shows only what is still waiting',
+      waiting.json.data.items.every((r) => !r.answered),
+      JSON.stringify(waiting.json.data.items.map((r) => r.answered)));
+    check('the two add up to the whole list',
+      onlyReplied.json.data.pagination.total + waiting.json.data.pagination.total
+        === meta.all,
+      `${onlyReplied.json.data.pagination.total} + ${waiting.json.data.pagination.total} vs ${meta.all}`);
+
+    /* searching — by subject AND by the man's name, which is how people look */
+    check('it can be searched by subject',
+      (await call('GET', `/messages/incoming?search=${encodeURIComponent('سلفة')}`,
+        { token: tokens.owner })).json.data.items.some((r) => String(r.id) === String(id)));
+    check('and by the name of the man who wrote it',
+      (await call('GET',
+        `/messages/incoming?search=${encodeURIComponent(man.name.split(' ')[0])}`,
+        { token: tokens.owner })).json.data.items.some((r) => String(r.id) === String(id)));
+    check('and narrowed to one man',
+      (await call('GET', `/messages/incoming?from=${man._id}`, { token: tokens.owner }))
+        .json.data.items.every((r) => String(r.from.id) === String(man._id)));
+
+    check('the whole conversation is NOT shipped with the list',
+      !('thread' in row), JSON.stringify(Object.keys(row)));
+    check('paging works',
+      (await call('GET', '/messages/incoming?page=2', { token: tokens.owner })).status === 200);
+    check('and a man who cannot see messages cannot read the inbox',
+      (await call('GET', '/messages/incoming', { token: tokens.electrician })).status === 403);
+  }
+
+
+  section('the audit trail expires on its own');
+  {
+    const AuditLog = req('src/models/AuditLog');
+    const idx = await AuditLog.collection.indexes();
+    const on = idx.find((i) => 'createdAt' in i.key);
+    check('there is an index on createdAt', Boolean(on), JSON.stringify(idx.map((i) => i.name)));
+    check('it carries an expiry, so nothing has to be swept by hand',
+      on.expireAfterSeconds === 730 * 86400,
+      `${on.expireAfterSeconds} seconds`);
+    check('which is the two years the config asks for',
+      on.expireAfterSeconds / 86400 === Number(require('../src/config/env').auditRetentionDays),
+      String(on.expireAfterSeconds / 86400));
+    check('and there is only ONE index on that field — a second would be refused',
+      idx.filter((i) => 'createdAt' in i.key).length === 1,
+      JSON.stringify(idx.filter((i) => 'createdAt' in i.key).map((i) => i.name)));
+
+    /* it must still serve the ordinary newest-first read */
+    const plan = await AuditLog.find().sort({ createdAt: -1 }).limit(5)
+      .explain('queryPlanner').catch(() => null);
+    const stage = JSON.stringify(plan?.queryPlanner?.winningPlan || {});
+    check('a newest-first read still uses it rather than sorting in memory',
+      stage.includes('IXSCAN') && !stage.includes('SORT'), stage.slice(0, 160));
+  }
+
+
+  section('a late minute can cost a fixed sum');
+  {
+    const pr = req('src/utils/payroll');
+    const { LATE_MODE } = req('src/config/constants');
+    const flat = { lateMode: LATE_MODE.FLAT, latePerMinute: 5, monthlyGraceMinutes: 10,
+      workdayMinutes: 480, quarterThresholdMinutes: 30 };
+
+    /* the case as it was asked for: 15 minutes of grace, in at 20 past.
+       the shift's grace is taken off BEFORE this, so five arrive here */
+    const shown = pr.latePenalty(5, { payroll: flat });
+    check('twenty minutes late on fifteen of grace is five chargeable minutes',
+      shown.minutes === 5, String(shown.minutes));
+    check('and at five a minute that is twenty-five',
+      shown.amount === 25, String(shown.amount));
+    check('the rate comes back too, so the man is told how it was reached',
+      shown.perMinute === 5, String(shown.perMinute));
+    check('on time costs nothing', pr.latePenalty(0, { payroll: flat }).amount === 0);
+
+    check('the monthly grace is reported but NOT applied to one day',
+      shown.monthlyGraceMinutes === 10 && shown.amount === 25,
+      JSON.stringify(shown));
+
+    check('nothing is shown when the company does not charge by the minute',
+      pr.latePenalty(5, { payroll: { lateMode: LATE_MODE.MINUTE } }) === null);
+    check('nor when the mode is flat but no rate has been set',
+      pr.latePenalty(5, { payroll: { lateMode: LATE_MODE.FLAT } }).amount === 0);
+
+    /* over a month the monthly grace DOES apply */
+    const month = (m) => pr.lateDeduction(m, 6000, flat);
+    check('a month inside the grace costs nothing', month(10) === 0, String(month(10)));
+    check('past it only the excess is charged', month(25) === 75, String(month(25)));
+    check('and it scales', month(60) === 250, String(month(60)));
+
+    /* the reason flat is settled before the salary check */
+    check('a man with no salary on file is still charged a flat fine',
+      pr.lateDeduction(20, 0, flat) === 50, String(pr.lateDeduction(20, 0, flat)));
+    check('where pro-rata mode can only forgive him',
+      pr.lateDeduction(20, 0, { ...flat, lateMode: LATE_MODE.MINUTE }) === 0);
+
+    /* the other modes are untouched */
+    check('pro-rata still works as it did',
+      pr.lateDeduction(25, 6000, { ...flat, lateMode: LATE_MODE.MINUTE })
+        === ((25 - 10) * (6000 / 30)) / 480,
+      String(pr.lateDeduction(25, 6000, { ...flat, lateMode: LATE_MODE.MINUTE })));
+    check('and quarter-day, and none',
+      pr.lateDeduction(40, 6000, { ...flat, lateMode: LATE_MODE.QUARTER }) === 6000 / 30 / 4
+      && pr.lateDeduction(40, 6000, { ...flat, lateMode: LATE_MODE.NONE }) === 0);
+  }
+
+  section('the rate is set from the dashboard, and the man sees it');
+  {
+    const saved = await call('PATCH', '/settings', {
+      token: tokens.owner,
+      body: { payroll: { lateMode: 'flat', latePerMinute: 5 } },
+    });
+    check('the dashboard can set the mode and the rate', saved.status === 200,
+      `${saved.status} ${saved.json?.code}`);
+    check('and it is stored',
+      saved.json.data.settings.payroll.latePerMinute === 5
+      && saved.json.data.settings.payroll.lateMode === 'flat',
+      JSON.stringify(saved.json.data.settings.payroll));
+
+    const enums = await call('GET', '/settings/enums', { token: tokens.owner });
+    check('the new mode is offered in the dropdown',
+      Object.values(enums.json.data.lateMode).includes('flat'),
+      JSON.stringify(enums.json.data.lateMode));
+    check('with a label, so the screen need not hardcode Arabic',
+      Boolean(enums.json.data.lateModeLabels?.flat),
+      JSON.stringify(enums.json.data.lateModeLabels));
+    check('every mode has one',
+      Object.values(enums.json.data.lateMode)
+        .every((m) => enums.json.data.lateModeLabels[m]));
+
+    check('a negative rate is refused',
+      (await call('PATCH', '/settings',
+        { token: tokens.owner, body: { payroll: { latePerMinute: -5 } } })).status >= 400);
+
+    /* a payroll run must carry the rate it was made under, or changing
+       it next month would restate a run already signed */
+    const Payroll = req('src/models/Payroll');
+    check('a run snapshots the rate alongside the other rules',
+      Boolean(Payroll.schema.path('rules.latePerMinute')),
+      Object.keys(Payroll.schema.paths).filter((k) => k.startsWith('rules')).join(','));
+
+    await call('PATCH', '/settings',
+      { token: tokens.owner, body: { payroll: { lateMode: 'minute', latePerMinute: 0 } } });
+  }
+
+
+  section('a document can be uploaded as form-data, file and all');
+  {
+    const Usr = req('src/models/User');
+    const storage = req('src/utils/storage');
+    const path = require('path');
+    const fsx = require('fs');
+    const man = await Usr.findOne({ code: 'EMP-0204' }).select('_id').lean();
+
+    /* a real PDF, byte for byte — not a string pretending to be one */
+    const pdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n', 'utf8');
+
+    const form = new FormData();
+    form.append('userId', String(man._id));
+    form.append('type', 'iqama');
+    form.append('number', '2411223344');
+    form.append('issueKey', '2025-06-30');
+    form.append('expiryKey', '2027-06-30');
+    form.append('file', new Blob([pdf], { type: 'application/pdf' }), 'iqama.pdf');
+
+    const made = await call('POST', '/documents', { token: tokens.owner, form });
+    check('form-data is accepted', made.status === 201,
+      `${made.status} ${made.json?.code} ${made.json?.message || ''}`);
+
+    const doc = made.json.data.document;
+    check('the fields came through the form, not as [object Object]',
+      doc.number === '2411223344' && doc.type === 'iqama'
+      && doc.expiryKey === '2027-06-30' && doc.issueKey === '2025-06-30',
+      JSON.stringify({ n: doc.number, t: doc.type, e: doc.expiryKey, i: doc.issueKey }));
+    check('it is tied to the man it belongs to',
+      String(doc.user) === String(man._id), String(doc.user));
+    check('and it has a code', Boolean(doc.code), doc.code);
+
+    /* the file */
+    check('the row points at a stored file',
+      Boolean(doc.file?.url) && Boolean(doc.file?.key), JSON.stringify(doc.file));
+    check('under the name the man gave it, not the random one on disk',
+      doc.file.name === 'iqama.pdf', doc.file?.name);
+    check('and it is filed under documents/',
+      doc.file.key.startsWith('documents/'), doc.file.key);
+
+    /* IS IT REALLY THERE */
+    const onDisk = path.join(storage.ROOT, doc.file.key);
+    check('the file is really written, not just recorded',
+      fsx.existsSync(onDisk), onDisk);
+    check('and it is the same bytes that went in',
+      fsx.existsSync(onDisk) && Buffer.compare(fsx.readFileSync(onDisk), pdf) === 0,
+      `${fsx.existsSync(onDisk) ? fsx.readFileSync(onDisk).length : '?'} vs ${pdf.length} bytes`);
+
+    /* and the row really is in the database, not just in the reply */
+    const Doc = req('src/models/Document');
+    const stored = await Doc.findById(doc.id || doc._id).lean();
+    check('the document is in the database', Boolean(stored), String(doc.id || doc._id));
+    check('with the same file on it',
+      stored.file?.key === doc.file.key && stored.file?.name === 'iqama.pdf',
+      JSON.stringify(stored.file));
+
+    /* it can be fetched back over http */
+    const served = await fetch(`${base}`.replace('/api/v1', '') + `/uploads/${doc.file.key}`);
+    check('and it can be downloaded again', served.status === 200, String(served.status));
+    check('as a pdf', (served.headers.get('content-type') || '').includes('pdf'),
+      served.headers.get('content-type'));
+
+    /* the OLD json body must keep working */
+    const asJson = await call('POST', '/documents', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'passport', number: 'P9988',
+        expiryKey: '2029-01-01', file: { url: 'https://cdn.example/x.pdf', name: 'old.pdf' } },
+    });
+    check('a plain JSON body still works, so nothing already built breaks',
+      asJson.status === 201 && asJson.json.data.document.file.url === 'https://cdn.example/x.pdf',
+      `${asJson.status} ${JSON.stringify(asJson.json.data?.document?.file)}`);
+
+    /* a bad file is refused */
+    const bad = new FormData();
+    bad.append('userId', String(man._id));
+    bad.append('type', 'iqama');
+    bad.append('expiryKey', '2027-06-30');
+    bad.append('file', new Blob([Buffer.from('MZ')], { type: 'application/x-msdownload' }), 'x.exe');
+    const refused = await call('POST', '/documents', { token: tokens.owner, form: bad });
+    check('a file that is not a scan is refused',
+      refused.status === 400 && refused.json.code === 'UNSUPPORTED_FILE_TYPE',
+      `${refused.status} ${refused.json?.code}`);
+
+    /* replacing the scan removes the one it replaced */
+    const form2 = new FormData();
+    form2.append('file', new Blob([pdf], { type: 'application/pdf' }), 'iqama-v2.pdf');
+    const fixed = await call('PATCH', `/documents/${doc.id || doc._id}`,
+      { token: tokens.owner, form: form2 });
+    check('the scan can be replaced', fixed.status === 200,
+      `${fixed.status} ${fixed.json?.code}`);
+    check('the row points at the new one',
+      fixed.json.data.document.file.name === 'iqama-v2.pdf',
+      fixed.json.data?.document?.file?.name);
+    check('and the one it replaced is gone from the disk',
+      !fsx.existsSync(onDisk), onDisk);
+
+    /* deleting the row takes the file with it */
+    const newKey = fixed.json.data.document.file.key;
+    await call('DELETE', `/documents/${doc.id || doc._id}`, { token: tokens.owner });
+    check('deleting the document deletes its file too',
+      !fsx.existsSync(path.join(storage.ROOT, newKey)), newKey);
+  }
+
+
+  section('a document always says where its file is');
+  {
+    const Usr = req('src/models/User');
+    const man = await Usr.findOne({ code: 'EMP-0311' }).select('_id').lean();
+    const pdf = Buffer.from('%PDF-1.4\ntrailer<</Root 1 0 R>>\n%%EOF\n', 'utf8');
+
+    /* WITH a scan */
+    const f = new FormData();
+    f.append('userId', String(man._id));
+    f.append('type', 'contract');
+    f.append('expiryKey', '2028-03-01');
+    f.append('file', new Blob([pdf], { type: 'application/pdf' }), 'عقد.pdf');
+    const withFile = await call('POST', '/documents', { token: tokens.owner, form: f });
+    check('a document with a scan comes back with its url',
+      typeof withFile.json.data.document.file.url === 'string'
+      && withFile.json.data.document.file.url.includes('/uploads/'),
+      JSON.stringify(withFile.json.data?.document?.file));
+    check('and it is a whole url a browser can open, not a bare key',
+      /^https?:\/\//.test(withFile.json.data.document.file.url),
+      withFile.json.data?.document?.file?.url);
+    check('hasFile says so', withFile.json.data.document.hasFile === true);
+    check('and the message mentions the attachment',
+      withFile.json.message.includes('مع المرفق'), withFile.json.message);
+
+    /* WITHOUT one — the case that filed DOC-0018 with no paper */
+    const noFile = await call('POST', '/documents', {
+      token: tokens.owner,
+      body: { userId: String(man._id), type: 'contract', expiryKey: '2028-04-01' },
+    });
+    check('a document with no scan is still allowed', noFile.status === 201,
+      `${noFile.status} ${noFile.json?.code}`);
+    check('but it says so plainly instead of looking like a success',
+      noFile.json.message.includes('بدون مرفق'), noFile.json.message);
+    check('hasFile is false', noFile.json.data.document.hasFile === false);
+    check('and file.url is null rather than the field being missing',
+      noFile.json.data.document.file !== undefined
+      && noFile.json.data.document.file.url === null,
+      JSON.stringify(noFile.json.data?.document?.file));
+
+    /* this is the bit that was breaking screens: reading .file.url must
+       never throw, whichever document you picked */
+    const bothIds = [withFile.json.data.document._id, noFile.json.data.document._id];
+    const list = await call('GET', `/documents?userId=${man._id}`, { token: tokens.owner });
+    const mine = list.json.data.items.filter((d) => bothIds.some((id) => String(id) === String(d._id)));
+    check('the list returns both', mine.length === 2, String(mine.length));
+    check('and every row on it has a file block, url or no url',
+      list.json.data.items.every((d) => d.file && 'url' in d.file),
+      JSON.stringify(list.json.data.items.map((d) => d.file)));
+    check('so reading file.url never throws on any row',
+      list.json.data.items.every((d) => d.file.url === null || typeof d.file.url === 'string'));
+
+    /* one document on its own */
+    const one = await call('GET', `/documents/${withFile.json.data.document._id}`,
+      { token: tokens.owner });
+    check('fetching one document returns the url too',
+      one.json.data.document.file.url === withFile.json.data.document.file.url,
+      one.json.data?.document?.file?.url);
+    check('and it keeps daysLeft', typeof one.json.data.document.daysLeft === 'number');
+
+    /* a renewal */
+    const renewed = await call('POST', `/documents/${withFile.json.data.document._id}/renew`,
+      { token: tokens.owner, body: { expiryKey: '2029-03-01' } });
+    check('a renewal returns the url it carried forward',
+      renewed.json.data.document.file.url === withFile.json.data.document.file.url,
+      JSON.stringify(renewed.json.data?.document?.file));
+
+    await call('DELETE', `/documents/${noFile.json.data.document._id}`, { token: tokens.owner });
+  }
+
+
+  section('every correction, not just today\'s');
+  {
+    const A = req('src/models/Attendance');
+    const Usr = req('src/models/User');
+    const man = await Usr.findOne({ code: 'EMP-0204' }).select('_id code name').lean();
+
+    /* corrections on three different days, the way they really land */
+    const days = ['2026-11-24', '2026-11-30', '2026-12-03'];
+    for (const dayKey of days) {
+      await A.findOneAndUpdate(
+        { user: man._id, dayKey },
+        {
+          user: man._id, dayKey, status: 'present',
+          source: 'correction',
+          corrections: [{
+            at: new Date(), byName: 'مالك النظام', reason: 'نسي البصمة',
+            note: `تصحيح ${dayKey}`,
+            before: { status: 'absent' }, after: { status: 'present' },
+          }],
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+      );
+    }
+
+    /* THE ASK: no dayKey at all */
+    const all = await call('GET', '/attendance?source=correction', { token: tokens.owner });
+    check('the bare source filter answers', all.status === 200,
+      `${all.status} ${all.json?.code}`);
+    check('and it reaches past today — three days are represented',
+      days.every((d) => all.json.data.items.some((r) => r.dayKey === d)),
+      JSON.stringify([...new Set(all.json.data.items.map((r) => r.dayKey))]));
+    check('every row really is a correction',
+      all.json.data.items.every((r) => r.source === 'correction'),
+      JSON.stringify([...new Set(all.json.data.items.map((r) => r.source))]));
+    check('the meta says it is not pinned to a day',
+      all.json.data.meta.scope === 'all' && all.json.data.meta.dayKey === null,
+      JSON.stringify(all.json.data.meta));
+    check('and echoes the filter back',
+      JSON.stringify(all.json.data.meta.source) === JSON.stringify(['correction']),
+      JSON.stringify(all.json.data.meta.source));
+
+    /* the data on each row */
+    const row = all.json.data.items.find((r) => r.dayKey === '2026-11-30');
+    check('a corrected row carries the correction itself',
+      Boolean(row.correction), JSON.stringify(Object.keys(row)));
+    check('with who did it and why',
+      row.correction.byName === 'مالك النظام' && row.correction.reason === 'نسي البصمة',
+      JSON.stringify(row.correction));
+    check('and what it changed, so the row can be reviewed without a second call',
+      row.correction.before?.status === 'absent' && row.correction.after?.status === 'present',
+      JSON.stringify({ b: row.correction.before, a: row.correction.after }));
+    check('and when', Boolean(row.correction.at), String(row.correction.at));
+    check('it counts them', row.correctionCount === 1, String(row.correctionCount));
+    check('the man is populated, so the screen has a name to show',
+      Boolean(row.user?.name) && Boolean(row.user?.code), JSON.stringify(row.user));
+    check('the full history is NOT shipped with every row',
+      row.corrections === undefined, JSON.stringify(row.corrections));
+
+    /* still narrowable to one day */
+    const oneDay = await call('GET', '/attendance?source=correction&dayKey=2026-11-30',
+      { token: tokens.owner });
+    check('a day can still be asked for alongside the source',
+      oneDay.json.data.items.every((r) => r.dayKey === '2026-11-30')
+      && oneDay.json.data.items.length >= 1,
+      JSON.stringify(oneDay.json.data.items.map((r) => r.dayKey)));
+    check('and the meta reports that day',
+      oneDay.json.data.meta.dayKey === '2026-11-30'
+      && oneDay.json.data.meta.scope === 'day',
+      JSON.stringify(oneDay.json.data.meta));
+
+    /* a range */
+    const range = await call('GET',
+      '/attendance?source=correction&from=2026-11-01&to=2026-11-30', { token: tokens.owner });
+    check('a range works too',
+      range.json.data.items.every((r) => r.dayKey >= '2026-11-01' && r.dayKey <= '2026-11-30'),
+      JSON.stringify(range.json.data.items.map((r) => r.dayKey)));
+    check('and is reported as a range',
+      range.json.data.meta.scope === 'range' && range.json.data.meta.from === '2026-11-01',
+      JSON.stringify(range.json.data.meta));
+
+    /* several kinds at once */
+    const two = await call('GET', '/attendance?source=correction,manual', { token: tokens.owner });
+    check('more than one source can be asked for',
+      two.json.data.items.every((r) => ['correction', 'manual'].includes(r.source)),
+      JSON.stringify([...new Set(two.json.data.items.map((r) => r.source))]));
+
+    /* the board must still mean today */
+    const board = await call('GET', '/attendance', { token: tokens.owner });
+    check('a bare /attendance is still today, as the board expects',
+      board.json.data.meta.dayKey === require('../src/utils/time').dayKey()
+      && board.json.data.meta.scope === 'day',
+      JSON.stringify(board.json.data.meta));
+
+    /* a row with no correction must not pretend to have one */
+    const anyRow = board.json.data.items[0];
+    if (anyRow) {
+      check('an uncorrected row says so rather than carrying a half-filled block',
+        anyRow.correctionCount === 0 ? !anyRow.correction : Boolean(anyRow.correction),
+        JSON.stringify({ n: anyRow.correctionCount, c: anyRow.correction }));
+    }
   }
 
   /* ---- 404 envelope ---- */

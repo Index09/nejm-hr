@@ -128,7 +128,10 @@ async function approve(request, actor, note = '') {
   // the side effect — this is what makes a request more than a row
   // eslint-disable-next-line global-require
   const result = await require('./requestHandlers').run(request);
-  request.applied = true;
+  /* A handler that says it did nothing must not leave the request
+     claiming otherwise. Handlers that report no verdict are taken at
+     their word, as they were before. */
+  request.applied = result?.applied !== false;
   request.appliedResult = result;
   await request.save();
 

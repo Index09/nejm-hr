@@ -1,0 +1,126 @@
+################################################################################
+# Najm HR — 6 vCPU / 12 GB
+#
+# How the box is divided, and why.
+#
+#   API    4.0 cores   5.0 GB   four pm2 workers, 768 MB heap each
+#   Mongo  1.5 cores   4.5 GB   3 GB of it the WiredTiger cache
+#   spare  0.5 cores   2.5 GB   kernel, page cache, your ssh session
+#
+# The spare is deliberate. A box with every core and every byte handed
+# out has nothing left for the page cache Mongo reads through, and the
+# first thing you notice is the database getting slower under load that
+# used to be fine.
+################################################################################
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+
+    command:
+      - --auth
+      # Mongo would otherwise take half of ALL the host's RAM for its
+      # cache — 5.5 GB here — having never heard of the API next to it.
+      - --wiredTigerCacheSizeGB
+      - "3"
+      - --bind_ip_all
+
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-najm_hr}
+      MONGO_APP_USERNAME: ${MONGO_APP_USERNAME:?set MONGO_APP_USERNAME in .env}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?set MONGO_APP_PASSWORD in .env}
+
+    ports:
+      # host 27018 -> container 27017. A different port on the host, as
+      # asked: anything scanning for a stray Mongo looks at 27017, and a
+      # local 27017 (your own dev database) keeps working alongside this.
+      # Bound to localhost, so only this machine and an ssh tunnel reach
+      # it — publishing a database to the whole internet is how they get
+      # found. Drop the 127.0.0.1 only behind a firewall you control.
+      - "127.0.0.1:${MONGO_HOST_PORT:-27018}:27017"
+
+    volumes:
+      - mongo-data:/data/db
+      - mongo-config:/data/configdb
+      - ./docker/mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
+
+    healthcheck:
+      # Nothing downstream should start until Mongo can actually answer.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+    deploy:
+      resources:
+        limits: { cpus: "1.5", memory: 4608M }
+        reservations: { memory: 1024M }
+
+    logging: &logging
+      driver: json-file
+      # Without this, container logs grow until the disk is full. It is
+      # the most common way a small box dies months after it was set up.
+      options: { max-size: "20m", max-file: "5" }
+
+  # One-shot: fills an EMPTY database, then exits. See scripts/docker-seed.js
+  # — it refuses to touch a database that already has people in it, so
+  # leaving this in place cannot overwrite live data on a restart.
+  seed:
+    build: { context: ., target: runtime }
+    image: najm-hr-api:latest
+    restart: "no"
+    command: ["node", "scripts/docker-seed.js"]
+    env_file: [.env]
+    environment:
+      MONGO_URI: mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_DB:-najm_hr}?authSource=${MONGO_DB:-najm_hr}
+    depends_on:
+      mongo: { condition: service_healthy }
+    logging: *logging
+
+  api:
+    build: { context: ., target: runtime }
+    image: najm-hr-api:latest
+    restart: unless-stopped
+
+    env_file: [.env]
+    environment:
+      NODE_ENV: production
+      PORT: 7000
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      # The app user, not root, and authenticating against its own
+      # database rather than admin.
+      MONGO_URI: mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGO_DB:-najm_hr}?authSource=${MONGO_DB:-najm_hr}&retryWrites=true&w=majority
+      MONGO_MAX_POOL: ${MONGO_MAX_POOL:-20}
+
+    ports:
+      - "${API_HOST_PORT:-7000}:7000"
+
+    volumes:
+      # Uploads live outside the image, or a rebuild loses every file
+      # anyone has sent. Needed until BunnyCDN is switched on; after that
+      # it only stops growing, so leave it mounted either way.
+      - uploads:/app/uploads
+
+    depends_on:
+      mongo: { condition: service_healthy }
+      seed: { condition: service_completed_successfully }
+
+    deploy:
+      resources:
+        limits: { cpus: "4.0", memory: 5120M }
+        reservations: { memory: 1024M }
+      # A reload replaces workers one at a time inside pm2; this is the
+      # outer version, for when the image itself changes.
+      update_config: { order: start-first, failure_action: rollback }
+
+    stop_grace_period: 20s   # longer than server.js's own 9s drain
+    logging: *logging
+
+volumes:
+  mongo-data:
+  mongo-config:
+  uploads:

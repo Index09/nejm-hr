@@ -89,6 +89,11 @@ router.use('/messages', require('./message.routes'));
 /* payroll */
 router.use('/payroll', require('./payroll.routes'));
 
+/* the home screen, and the reports it links to */
+router.use('/free-punch', require('./freePunch.routes'));
+router.use('/dashboard', require('./dashboard.routes'));
+router.use('/reports', require('./report.routes'));
+
 router.use('/me', require('./me.routes'));
 
 module.exports = router;

@@ -1,4 +1,5 @@
 const RentalSheet = require('../models/RentalSheet');
+const { claimedDays } = require('../utils/rentalClaims');
 const RentalWorker = require('../models/RentalWorker');
 const Project = require('../models/Project');
 
@@ -162,6 +163,48 @@ exports.submit = asyncHandler(async (req, res) => {
 
   const worked = sheet.rows.filter((r) => r.days.length);
   if (!worked.length) throw ApiError.badRequest('No day is marked on this sheet', 'SHEET_EMPTY');
+
+  /*
+   * The same day cannot be claimed by two sheets — see utils/rentalClaims.
+   *
+   * Checked on SUBMIT rather than on create: a draft is somebody still
+   * working out who was where, and two half-filled drafts overlapping
+   * is not yet a mistake. Sending one up is the moment the days are
+   * claimed, and that is the moment they must be free.
+   *
+   * The sheet excludes ITSELF — it is already in the collection, and
+   * without that every submit would clash with its own days.
+   */
+  const claims = await claimedDays(
+    worked.map((r) => r.worker), sheet.fromKey, sheet.toKey, { exceptSheet: sheet._id }
+  );
+  if (claims.size) {
+    const clashes = [];
+    for (const r of worked) {
+      for (const c of claims.get(String(r.worker)) || []) {
+        if (!(r.days || []).includes(c.dayKey)) continue;
+        clashes.push({
+          workerId: r.worker,
+          name: r.workerName,
+          dayKey: c.dayKey,
+          projectId: c.projectId,
+          site: c.projectName,
+          sheet: c.sheetCode,
+          sheetStatus: c.status,
+          sameSite: String(c.projectId) === String(sheet.project._id),
+        });
+      }
+    }
+    if (clashes.length) {
+      const first = clashes.find((c) => !c.sameSite) || clashes[0];
+      throw ApiError.conflict(
+        `${first.name} is already marked for ${first.dayKey} on ${first.site} (${first.sheet})`,
+        first.sameSite ? 'ALREADY_MARKED' : 'MARKED_ELSEWHERE',
+        clashes
+      );
+    }
+  }
+
 
   const request = await approval.createRequest({
     type: REQUEST_TYPE.RENTAL_ATTENDANCE,

@@ -129,6 +129,17 @@ router.get('/safety/catalog', field.safetyCatalog);
 /* ---- hired labour ---- */
 router.get('/rentals', field.rentals);
 router.post(
+  '/rentals',
+  validate({
+    projectId: { required: true },
+    name: { required: true, minLength: 2 },
+    job: { required: true, minLength: 2 },
+    dailyRate: { required: true, type: 'number', min: 1 },
+    startKey: { dayKey: true },
+  }),
+  field.addRental
+);
+router.post(
   '/rentals/attendance',
   validate({
     projectId: { required: true },

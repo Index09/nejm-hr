@@ -43,6 +43,7 @@ const PERMISSION_MODULES = [
   'safety',
   'equipment',
   'payroll',
+  'reports',
   'messages',
   'roles',
   'approval_chains',
@@ -64,6 +65,59 @@ const PERMISSION_ALIASES = { overtime: 'extras' };
 const ALL_PERMISSIONS = PERMISSION_MODULES.flatMap((m) =>
   PERMISSION_ACTIONS.map((a) => `${m}:${a}`)
 );
+
+/* ------------------------------------------------------------------
+ * Two permission shapes that are NOT "module:action", and are deliberately
+ * not checked against a fixed list.
+ *
+ *   employees:col:<field>   which COLUMNS of an employee this role may see
+ *   reports:<report>:view   which REPORTS it may pull
+ *
+ * The rules screen writes these, and the set of columns and reports grows
+ * with the product. A fixed list here would mean the server rejecting a key
+ * the screen has already started sending — so the shape is validated and the
+ * name is not. A column key that matches no field simply hides nothing; a
+ * report key that matches no report gates nothing.
+ * ------------------------------------------------------------------ */
+const COLUMN_PREFIX = 'employees:col:';
+const REPORT_PREFIX = 'reports:';
+
+/** `employees:col:*` — every column. `employees:col:none` — none of them. */
+const COLUMN_ALL = `${COLUMN_PREFIX}*`;
+const COLUMN_NONE = `${COLUMN_PREFIX}none`;
+
+const isColumnKey = (p) => typeof p === 'string' && p.startsWith(COLUMN_PREFIX)
+  && p.length > COLUMN_PREFIX.length;
+
+/** `reports:amount:view`, `reports:attendance:view` — three segments, ends `:view`. */
+const REPORT_KEY = /^reports:[a-zA-Z0-9_*-]+:(view|export)$/;
+const isReportKey = (p) => typeof p === 'string' && REPORT_KEY.test(p);
+
+/**
+ * Short names the rules screen uses for columns, mapped to the field they
+ * mean. The full field key is always accepted too, so `employees:col:iq` and
+ * `employees:col:iqamaNumber` are the same grant.
+ */
+const COLUMN_ALIASES = {
+  iq: 'iqamaNumber',
+  iqama: 'iqamaNumber',
+  nid: 'nationalId',
+  national_id: 'nationalId',
+  pay: 'payType',
+  pay_type: 'payType',
+  amount: 'salary',
+  wage: 'salary',
+  mobile: 'phone',
+  mail: 'email',
+  photo: 'avatar',
+  file: 'notes',
+  manager: 'directManager',
+  sites: 'projects',
+  job: 'jobTitle',
+  dept: 'department',
+  hire: 'hireDate',
+  end: 'endDate',
+};
 
 /* ---------------- user ---------------- */
 const USER_STATUS = {
@@ -190,8 +244,47 @@ const REQUEST_TYPE = {
   STOP_WORKER: 'stop',
   APPOINT_WORKER: 'appoint',
   CLEARANCE: 'clearance',
+
+  /*
+   * Three things the company already signs off on paper and the rules
+   * screen had no chain for.
+   *
+   * `STOP_EMPLOYEE` is NOT `STOP_WORKER`. `stop` is a rental worker going
+   * off a supplier's sheet — a commercial matter settled with the
+   * supplier. This is a company employee being stood down, which touches
+   * his pay, his access and his file, and is signed by different people.
+   * One chain could not have served both without the wrong names on it.
+   */
+  PAYROLL: 'payroll',
+  PASSWORD_RESET: 'password',
+  STOP_EMPLOYEE: 'stop_employee',
 };
 const REQUEST_TYPE_VALUES = Object.values(REQUEST_TYPE);
+
+/**
+ * What each type is called on screen.
+ *
+ * Here rather than in the client because the rules screen lists EVERY
+ * type, including the ones nobody has configured a chain for yet — and
+ * an unconfigured row with a raw `stop_employee` in it is the row most
+ * in need of a name.
+ */
+const REQUEST_TYPE_LABEL = {
+  manual: 'الحضور اليدوي',
+  correction: 'تصحيح البصمة',
+  leave: 'الإجازات',
+  device: 'تفعيل جهاز جديد',
+  other: 'طلبات أخرى',
+  extra: 'الإضافيات والمتأخرات',
+  safety: 'طلب سيفتي',
+  rental: 'تحضير الإيجارات',
+  stop: 'إيقاف عامل إيجاري',
+  appoint: 'تعيين عامل إيجاري',
+  clearance: 'إخلاء الطرف',
+  payroll: 'المسيرات والرواتب',
+  password: 'استعادة كلمة المرور',
+  stop_employee: 'إيقاف موظف شركة',
+};
 
 /** Request type -> the prefix of its human-readable code. */
 const REQUEST_CODE_PREFIX = {
@@ -206,6 +299,11 @@ const REQUEST_CODE_PREFIX = {
   stop: 'ST',
   appoint: 'AP',
   clearance: 'CL',
+  payroll: 'PY',
+  password: 'PW',
+  /* not 'ST' — a stopped employee and a stopped rental worker must never
+     share a code series, or two different decisions answer to one number */
+  stop_employee: 'SE',
 };
 
 const REQUEST_STATUS = {
@@ -279,7 +377,18 @@ const PAYROLL_STATUS = { DRAFT: 'draft', APPROVED: 'approved' };
 const LATE_MODE = {
   MINUTE: 'minute',    // pro-rata: late minutes past the monthly grace
   QUARTER: 'quarter',  // a quarter day once the month passes the threshold
+  FLAT: 'flat',        // a fixed sum per late minute, the same for everyone
   NONE: 'none',
+};
+
+/* The dropdown on the payroll settings screen. Here rather than in the
+   dashboard, so the API and the UI cannot disagree about what a mode
+   does — `flat` in particular reads nothing like the other two. */
+const LATE_MODE_LABEL = {
+  minute: 'خصم بالدقيقة من الراتب',
+  quarter: 'ربع يوم بعد الحد',
+  flat: 'مبلغ ثابت عن كل دقيقة',
+  none: 'بدون خصم',
 };
 
 /** How an absent day turns into money. */
@@ -310,6 +419,23 @@ const RENTAL_STATUS = {
 
 /** A ledger line is money owed TO the worker (+) or BY the worker (−). */
 const LEDGER_KIND = { CREDIT: 'credit', DEBIT: 'debit' };
+
+/**
+ * Where a statement line came from.
+ *
+ * `kind` says which way the money went; this says why. The statement
+ * screen breaks the same balance into earned days, carried-over extras,
+ * hand-entered items and what has been paid out, and without this the
+ * only thing telling an extra from a hand-typed line was the Arabic in
+ * its description — which anybody can edit, and which no sum should
+ * ever have depended on.
+ */
+const LEDGER_SOURCE = {
+  SHEET: 'sheet',       // a day he worked, off a rental attendance sheet
+  EXTRA: 'extra',       // an extra carried onto his statement
+  MANUAL: 'manual',     // typed in by hand — سلفة, بدل سكن, خصم
+  PAYROLL: 'payroll',   // paid out through a payroll run
+};
 
 const EXTRA_TYPE = {
   FRIDAY: 'friday',       // جمعة
@@ -365,6 +491,13 @@ module.exports = {
   PERMISSION_ACTIONS,
   PERMISSION_MODULES,
   ALL_PERMISSIONS,
+  COLUMN_PREFIX,
+  COLUMN_ALL,
+  COLUMN_NONE,
+  COLUMN_ALIASES,
+  REPORT_PREFIX,
+  isColumnKey,
+  isReportKey,
   PERMISSION_ALIASES,
   USER_STATUS,
   PAY_TYPE,
@@ -383,6 +516,7 @@ module.exports = {
   MOVEMENT,
   REQUEST_TYPE,
   REQUEST_TYPE_VALUES,
+  REQUEST_TYPE_LABEL,
   REQUEST_CODE_PREFIX,
   REQUEST_STATUS,
   STEP_STATUS,
@@ -390,6 +524,7 @@ module.exports = {
   NOTIFICATION_TYPE,
   RENTAL_STATUS,
   LEDGER_KIND,
+  LEDGER_SOURCE,
   EXTRA_TYPE,
   EXTRA_PAY,
   SHEET_STATUS,
@@ -403,6 +538,7 @@ module.exports = {
   PAYROLL_KIND,
   PAYROLL_STATUS,
   LATE_MODE,
+  LATE_MODE_LABEL,
   ABSENCE_MODE,
   DECISION_MODE,
   PAYROLL_DECISION,

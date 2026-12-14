@@ -52,8 +52,19 @@ function flatten(receipts = [], readerId) {
  * `lineId` marks one line written into several conversations at once.
  */
 function append(receipt, author, text, lineId = null) {
+  /*
+   * `author` may be a loaded user document (`_id`) or the signed-in
+   * payload off the token (`id`). Both are the same man, and a caller
+   * should not have to know which one his route happens to hold — the
+   * mobile routes load the document, the dashboard's do not, and a line
+   * written with `by: undefined` is refused by the schema at save time
+   * with «Path `by` is required», far from the mistake.
+   */
+  const by = author._id || author.id;
+  if (!by) throw new Error('thread.append needs the author');
+
   const line = {
-    by: author._id,
+    by,
     byName: author.name,
     text: String(text).trim(),
     at: new Date(),
@@ -62,7 +73,7 @@ function append(receipt, author, text, lineId = null) {
   receipt.thread.push(line);
 
   // the first answer from the recipient is what closes a warning
-  const fromRecipient = String(author._id) === String(receipt.user);
+  const fromRecipient = String(by) === String(receipt.user);
   if (fromRecipient) {
     receipt.readAt = receipt.readAt || line.at;
     if (!receipt.repliedAt) {

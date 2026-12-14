@@ -16,6 +16,7 @@ const {
   EXTRA_PAY,
   SHEET_STATUS,
 } = require('../config/constants');
+const { NEW_SAFETY_ITEMS } = require('./safetyItems');
 
 /* ------------------------------------------------------------------
  * Demo data lifted from the two prototypes, so the API answers with the
@@ -28,6 +29,17 @@ const all = (...modules) => modules.flatMap((m) => PERMISSION_ACTIONS.map((a) =>
 const only = (modules, actions) => modules.flatMap((m) => actions.map((a) => `${m}:${a}`));
 
 const READ_WRITE_APPROVE = ['view', 'create', 'update', 'approve', 'export'];
+
+/**
+ * Which COLUMNS of an employee record a role may see. These live in the same
+ * `permissions` list as the module actions, because that is what the rules
+ * grid writes — `employees:col:*` is every column, `employees:col:none` is
+ * none but the locked ones, and a list of names is a list of names. A role
+ * with no column key at all was never put through the grid and sees them all.
+ */
+const columns = (...keys) => keys.map((k) => `employees:col:${k}`);
+/** Which REPORTS a role may pull. The server checks these, not only the page. */
+const reports = (...names) => names.map((n) => `reports:${n}:view`);
 
 const roles = [
   {
@@ -83,13 +95,23 @@ const roles = [
     nameEn: 'Human Resources',
     description: 'الموظفون والإجازات والوثائق',
     color: '#14a05a',
-    permissions: only(
-      [
-        'dashboard', 'employees', 'shifts', 'projects', 'leaves', 'documents',
-        'custody', 'clearance', 'messages', 'requests', 'attendance',
-      ],
-      READ_WRITE_APPROVE
-    ),
+    permissions: [
+      ...only(
+        [
+          'dashboard', 'employees', 'shifts', 'projects', 'leaves', 'documents',
+          'custody', 'clearance', 'messages', 'requests', 'attendance',
+        ],
+        READ_WRITE_APPROVE
+      ),
+      /* every column of the employee record. Spelled out rather than left
+         off, so the rules grid opens with the boxes ticked instead of
+         looking like nobody has decided yet. One HR person who is the
+         exception gets a map on her own document — see هدى below. */
+      ...columns('*'),
+      'reports:view',
+      ...reports('attendance-daily', 'attendance-late', 'attendance-absent',
+        'attendance-manual', 'employees', 'employee-devices', 'documents-expiring', 'custody'),
+    ],
   },
   {
     key: ROLES.FINANCE,
@@ -97,7 +119,17 @@ const roles = [
     nameEn: 'Finance',
     description: 'الرواتب والمسيرات والإضافيات',
     color: '#6d4ae0',
-    permissions: [...all('payroll', 'extras', 'rental_workers'), 'dashboard:view', 'attendance:view', 'employees:view', 'requests:view', 'requests:approve'],
+    permissions: [
+      ...all('payroll', 'extras', 'rental_workers'),
+      'dashboard:view', 'attendance:view', 'employees:view', 'requests:view', 'requests:approve',
+      /* finance reads people to pay them: the money and the papers it is
+         paid against, and nothing else off the staff file */
+      ...columns('code', 'name', 'nameEn', 'status', 'jobTitle', 'department',
+        'salary', 'payType', 'iq', 'nid', 'hire', 'end'),
+      'reports:view',
+      ...reports('extras', 'rental-workers', 'rental-unpaid', 'rental-sheets',
+        'safety-stock', 'safety-issued', 'equipment'),
+    ],
   },
   {
     key: ROLES.EMPLOYEE,
@@ -259,6 +291,25 @@ const users = [
     salary: 9000, payType: PAY_TYPE.BANK, hireDate: '2022-05-05', hasPassport: true,
   },
   {
+    /* The reason field rules exist. Same `hr` role as ريم, same permissions —
+       but she runs files and leaves, not pay, so the money is taken off her
+       screen and the id numbers are hers to read, not to change. Nothing
+       about her role says this; the rules on her own document do. */
+    code: 'EMP-0312', name: 'هدى الشمري', nameEn: 'Huda Al-Shammari',
+    accountNumber: '1122312000', email: 'h.shammari@najm.sa',
+    role: ROLES.HR, jobTitle: 'منسقة شؤون موظفين', department: 'الموارد البشرية',
+    nationality: 'سعودية', nationalId: '1122312000', phone: '+966 55 312 0312',
+    projects: ['office'], shift: 'office',
+    salary: 6500, payType: PAY_TYPE.BANK, hireDate: '2024-02-01',
+    fieldRules: {
+      salary: 'hidden',
+      payType: 'hidden',
+      iqamaNumber: 'read',
+      nationalId: 'read',
+      notes: 'read',
+    },
+  },
+  {
     code: 'EMP-0732', name: 'طارق المطيري', nameEn: 'Tarek Al-Mutairi',
     accountNumber: '1065502194', email: 't.mutairi@najm.sa',
     role: ROLES.FINANCE, jobTitle: 'محاسب', department: 'المالية',
@@ -357,6 +408,13 @@ const chains = [
   { type: REQUEST_TYPE.DEVICE, name: 'تفعيل جهاز جديد', steps: [{ role: ROLES.OWNER }] },
   { type: REQUEST_TYPE.CLEARANCE, name: 'إخلاء الطرف', steps: [{ code: 'EMP-0204' }, { code: 'EMP-0732' }, { code: 'EMP-0311' }, { role: ROLES.OWNER }] },
   { type: REQUEST_TYPE.OTHER, name: 'طلبات أخرى', steps: [{ code: 'EMP-0311' }] },
+
+  /* the three the rules screen drew but had no chain behind */
+  /* payroll is signed by finance (طارق المطيري) before the owner */
+  { type: REQUEST_TYPE.PAYROLL, name: 'المسيرات والرواتب', steps: [{ code: 'EMP-0732' }, { role: ROLES.OWNER }] },
+  { type: REQUEST_TYPE.PASSWORD_RESET, name: 'استعادة كلمة المرور', steps: [{ role: ROLES.OWNER }] },
+  /* standing an employee down is HR's (ريم العنزي) before the owner */
+  { type: REQUEST_TYPE.STOP_EMPLOYEE, name: 'إيقاف موظف شركة', steps: [{ code: 'EMP-0311' }, { role: ROLES.OWNER }] },
 ];
 
 /* ---------------- rental workers (phase 6) ----------------
@@ -374,15 +432,18 @@ const rentalWorkers = [
 
 /* ---------------- safety stock ---------------- */
 const safetyItems = [
-  { name: 'حذاء سلامة', nameEn: 'Safety boots', unit: 'زوج', quantity: 42, minQuantity: 10, reissueDays: 180,
+  { name: 'حذاء سلامة', nameEn: 'Safety boots', unit: 'زوج', quantity: 42, price: 85, minQuantity: 10, reissueDays: 180,
     variantLabel: 'المقاس', variantOptions: ['40', '41', '42', '43', '44', '45'] },
-  { name: 'خوذة', nameEn: 'Helmet', unit: 'قطعة', quantity: 18, minQuantity: 10, reissueDays: 365,
+  { name: 'خوذة', nameEn: 'Helmet', unit: 'قطعة', quantity: 18, price: 35, minQuantity: 10, reissueDays: 365,
     variantLabel: 'النوع', variantOptions: ['عامل', 'مهندس'] },
-  { name: 'سترة عاكسة', nameEn: 'Hi-vis vest', unit: 'قطعة', quantity: 6, minQuantity: 10, reissueDays: 180,
+  { name: 'سترة عاكسة', nameEn: 'Hi-vis vest', unit: 'قطعة', quantity: 6, price: 25, minQuantity: 10, reissueDays: 180,
     variantLabel: 'النوع', variantOptions: ['عامل', 'مهندس'] },
-  { name: 'نظارة واقية', nameEn: 'Safety goggles', unit: 'قطعة', quantity: 25, minQuantity: 10, reissueDays: 120 },
-  { name: 'قفازات عمل', nameEn: 'Work gloves', unit: 'زوج', quantity: 60, minQuantity: 20, reissueDays: 30 },
-  { name: 'كمامة', nameEn: 'Dust mask', unit: 'قطعة', quantity: 120, minQuantity: 30, reissueDays: 7 },
+  { name: 'نظارة واقية', nameEn: 'Safety goggles', unit: 'قطعة', quantity: 25, price: 20, minQuantity: 10, reissueDays: 120 },
+  { name: 'قفازات عمل', nameEn: 'Work gloves', unit: 'زوج', quantity: 60, price: 15, minQuantity: 20, reissueDays: 30 },
+  { name: 'كمامة', nameEn: 'Dust mask', unit: 'قطعة', quantity: 120, price: 3, minQuantity: 30, reissueDays: 7 },
+  /* the rest of the shelf — shared with scripts/add-safety-items.js so the
+     demo and a live database never hold different catalogues */
+  ...NEW_SAFETY_ITEMS,
 ];
 
 /* `lines` name items by name; the seeder resolves them. */

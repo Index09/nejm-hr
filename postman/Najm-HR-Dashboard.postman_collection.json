@@ -29,7 +29,6 @@
   "item": [
     {
       "name": "0 · Session",
-      "description": "Sign in. Login stores {{token}} for the whole collection.",
       "item": [
         {
           "name": "Login (owner)",
@@ -52,7 +51,7 @@
                 "login"
               ]
             },
-            "description": "The reply carries `workspace: \"dashboard\"` for any role that has `dashboard:view`, and `\"mobile\"` for a plain employee. That is how the login page decides where to send someone.",
+            "description": "Signs a man in and settles which phone his account belongs to.\n\n```json\n{ \"identifier\": \"2298345521\", \"password\": \"najm2026\",\n  \"device_name\": \"postman\", \"device_id\": \"42546345\" }\n```\n\n`device_id` / `device_name` as above, or the older nested `device: { deviceId, model }` — both are read. `push_token` is picked up too.\n\n**One account, one phone.** Three cases, and only one stops him at the door:\n\n| on the account | what happens |\n|---|---|\n| **no phone yet** | `200` with a token — he signs in normally — plus `deviceNotice` carrying the activation request raised for him. He cannot record attendance until it is approved |\n| **the same phone** | `200`, `deviceNotice: null`. Nothing to say |\n| **a different phone** | `401 DEVICE_NOT_REGISTERED`, **no token**, and a request raised anyway so the administration can approve it |\n\nA token on the third case would be an account quietly moving between handsets, which is the one thing binding exists to prevent.\n\nThe 401 carries what the app needs to show «waiting for the administration» rather than «wrong password»:\n\n```json\n{ \"code\": \"DEVICE_NOT_REGISTERED\",\n  \"errors\": [{ \"field\": \"device_id\", \"message\": \"STOLEN-999\",\n               \"requestCode\": \"DV-0007\", \"alreadyAsked\": false,\n               \"boundModel\": \"postman\" }] }\n```\n\nSigning in again from the same unapproved phone **reuses** that request (`alreadyAsked: true`) instead of putting a second one in front of the owner. Asking from a third phone cancels the second — only the phone he is actually holding is ever waiting for a signature.\n\nThe old phone stays bound until somebody signs for the new one. Binding applies only to mobile roles (employee, engineer, supervisor) and only while `attendance.bindAccountToDevice` is on, so a desk account is unaffected.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"identifier\": \"owner@najm.sa\",\n  \"password\": \"najm2026\"\n}",
@@ -61,6 +60,9 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "noauth"
             }
           },
           "response": [],
@@ -71,8 +73,9 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "if (j.data && j.data.token !== undefined) pm.collectionVariables.set('token', j.data && j.data.token);",
-                  "if (j.data && j.data.user && j.data.user.id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.user && j.data.user.id);"
+                  "try { const v = j.data.token; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('token', v); } catch (e) {}",
+                  "try { const v = j.data.user.id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('userId', v); } catch (e) {}",
+                  "try { const v = j.data.user.id; if (v) pm.collectionVariables.set('ownerId', v); } catch (e) {}"
                 ]
               }
             }
@@ -99,7 +102,7 @@
                 "login"
               ]
             },
-            "description": "Use this to watch the permission gate work: HR gets `403` on `/payroll`.",
+            "description": "Signs a man in and settles which phone his account belongs to.\n\n```json\n{ \"identifier\": \"2298345521\", \"password\": \"najm2026\",\n  \"device_name\": \"postman\", \"device_id\": \"42546345\" }\n```\n\n`device_id` / `device_name` as above, or the older nested `device: { deviceId, model }` — both are read. `push_token` is picked up too.\n\n**One account, one phone.** Three cases, and only one stops him at the door:\n\n| on the account | what happens |\n|---|---|\n| **no phone yet** | `200` with a token — he signs in normally — plus `deviceNotice` carrying the activation request raised for him. He cannot record attendance until it is approved |\n| **the same phone** | `200`, `deviceNotice: null`. Nothing to say |\n| **a different phone** | `401 DEVICE_NOT_REGISTERED`, **no token**, and a request raised anyway so the administration can approve it |\n\nA token on the third case would be an account quietly moving between handsets, which is the one thing binding exists to prevent.\n\nThe 401 carries what the app needs to show «waiting for the administration» rather than «wrong password»:\n\n```json\n{ \"code\": \"DEVICE_NOT_REGISTERED\",\n  \"errors\": [{ \"field\": \"device_id\", \"message\": \"STOLEN-999\",\n               \"requestCode\": \"DV-0007\", \"alreadyAsked\": false,\n               \"boundModel\": \"postman\" }] }\n```\n\nSigning in again from the same unapproved phone **reuses** that request (`alreadyAsked: true`) instead of putting a second one in front of the owner. Asking from a third phone cancels the second — only the phone he is actually holding is ever waiting for a signature.\n\nThe old phone stays bound until somebody signs for the new one. Binding applies only to mobile roles (employee, engineer, supervisor) and only while `attendance.bindAccountToDevice` is on, so a desk account is unaffected.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"identifier\": \"1122311000\",\n  \"password\": \"najm2026\"\n}",
@@ -108,6 +111,9 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "noauth"
             }
           },
           "response": [],
@@ -118,8 +124,56 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "if (j.data && j.data.token !== undefined) pm.collectionVariables.set('token', j.data && j.data.token);",
-                  "if (j.data && j.data.user && j.data.user.id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.user && j.data.user.id);"
+                  "try { const v = j.data.token; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('hrToken', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login (HR coordinator)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Signs a man in and settles which phone his account belongs to.\n\n```json\n{ \"identifier\": \"2298345521\", \"password\": \"najm2026\",\n  \"device_name\": \"postman\", \"device_id\": \"42546345\" }\n```\n\n`device_id` / `device_name` as above, or the older nested `device: { deviceId, model }` — both are read. `push_token` is picked up too.\n\n**One account, one phone.** Three cases, and only one stops him at the door:\n\n| on the account | what happens |\n|---|---|\n| **no phone yet** | `200` with a token — he signs in normally — plus `deviceNotice` carrying the activation request raised for him. He cannot record attendance until it is approved |\n| **the same phone** | `200`, `deviceNotice: null`. Nothing to say |\n| **a different phone** | `401 DEVICE_NOT_REGISTERED`, **no token**, and a request raised anyway so the administration can approve it |\n\nA token on the third case would be an account quietly moving between handsets, which is the one thing binding exists to prevent.\n\nThe 401 carries what the app needs to show «waiting for the administration» rather than «wrong password»:\n\n```json\n{ \"code\": \"DEVICE_NOT_REGISTERED\",\n  \"errors\": [{ \"field\": \"device_id\", \"message\": \"STOLEN-999\",\n               \"requestCode\": \"DV-0007\", \"alreadyAsked\": false,\n               \"boundModel\": \"postman\" }] }\n```\n\nSigning in again from the same unapproved phone **reuses** that request (`alreadyAsked: true`) instead of putting a second one in front of the owner. Asking from a third phone cancels the second — only the phone he is actually holding is ever waiting for a signature.\n\nThe old phone stays bound until somebody signs for the new one. Binding applies only to mobile roles (employee, engineer, supervisor) and only while `attendance.bindAccountToDevice` is on, so a desk account is unaffected.\n",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"1122312000\",\n  \"password\": \"najm2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.token; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('coordinatorToken', v); } catch (e) {}"
                 ]
               }
             }
@@ -146,7 +200,7 @@
                 "login"
               ]
             },
-            "description": "Finance gets `403` on `/roles` but sees the whole payroll.",
+            "description": "Signs a man in and settles which phone his account belongs to.\n\n```json\n{ \"identifier\": \"2298345521\", \"password\": \"najm2026\",\n  \"device_name\": \"postman\", \"device_id\": \"42546345\" }\n```\n\n`device_id` / `device_name` as above, or the older nested `device: { deviceId, model }` — both are read. `push_token` is picked up too.\n\n**One account, one phone.** Three cases, and only one stops him at the door:\n\n| on the account | what happens |\n|---|---|\n| **no phone yet** | `200` with a token — he signs in normally — plus `deviceNotice` carrying the activation request raised for him. He cannot record attendance until it is approved |\n| **the same phone** | `200`, `deviceNotice: null`. Nothing to say |\n| **a different phone** | `401 DEVICE_NOT_REGISTERED`, **no token**, and a request raised anyway so the administration can approve it |\n\nA token on the third case would be an account quietly moving between handsets, which is the one thing binding exists to prevent.\n\nThe 401 carries what the app needs to show «waiting for the administration» rather than «wrong password»:\n\n```json\n{ \"code\": \"DEVICE_NOT_REGISTERED\",\n  \"errors\": [{ \"field\": \"device_id\", \"message\": \"STOLEN-999\",\n               \"requestCode\": \"DV-0007\", \"alreadyAsked\": false,\n               \"boundModel\": \"postman\" }] }\n```\n\nSigning in again from the same unapproved phone **reuses** that request (`alreadyAsked: true`) instead of putting a second one in front of the owner. Asking from a third phone cancels the second — only the phone he is actually holding is ever waiting for a signature.\n\nThe old phone stays bound until somebody signs for the new one. Binding applies only to mobile roles (employee, engineer, supervisor) and only while `attendance.bindAccountToDevice` is on, so a desk account is unaffected.\n",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"identifier\": \"1065502194\",\n  \"password\": \"najm2026\"\n}",
@@ -155,6 +209,9 @@
                   "language": "json"
                 }
               }
+            },
+            "auth": {
+              "type": "noauth"
             }
           },
           "response": [],
@@ -165,8 +222,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "if (j.data && j.data.token !== undefined) pm.collectionVariables.set('token', j.data && j.data.token);",
-                  "if (j.data && j.data.user && j.data.user.id !== undefined) pm.collectionVariables.set('userId', j.data && j.data.user && j.data.user.id);"
+                  "try { const v = j.data.token; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('financeToken', v); } catch (e) {}"
                 ]
               }
             }
@@ -252,12 +308,86 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Forgot my password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/forgot-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "forgot-password"
+              ]
+            },
+            "description": "**The answer is the same whether the account exists or not** — `\"If the account exists, a reset code has been sent to its email\"` — so this endpoint cannot be used to find out who has an account here.\n\nA six-digit code is emailed and is good for 15 minutes. An account with no email on file can only be reset by an admin through *Reset his password*.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"r.anazi@najm.sa\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Reset with the code",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/reset-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "reset-password"
+              ]
+            },
+            "description": "The code from the email. Wrong code is 400 `BAD_RESET_CODE`, late is 400 `RESET_CODE_EXPIRED` — two different messages, because the user needs to know whether to look again or ask for a new one.\n\n> The code in this example is a placeholder; take the real one from the email.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"r.anazi@najm.sa\",\n  \"code\": \"123456\",\n  \"newPassword\": \"newpass123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
         }
-      ]
+      ],
+      "description": "Sign in. Login stores {{token}} for the whole collection."
     },
     {
       "name": "0 · Pick ids",
-      "description": "Run these three once — they fill the {{...Id}} variables from seeded data.",
       "item": [
         {
           "name": "Pick a user, a site, a shift",
@@ -371,11 +501,11 @@
             }
           ]
         }
-      ]
+      ],
+      "description": "Run these three once — they fill the {{...Id}} variables from seeded data."
     },
     {
       "name": "1 · Approvals — موافقاتي",
-      "description": "Everything waiting on your signature, and the whole request log.",
       "item": [
         {
           "name": "Waiting on me",
@@ -389,7 +519,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/requests/inbox?type=leave&page=1",
+              "raw": "{{baseUrl}}/requests/inbox?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -409,7 +539,7 @@
                 }
               ]
             },
-            "description": "Oldest first — what has waited longest comes up first. The chain is frozen when the request is created, so changing a chain never moves a request already in flight."
+            "description": "Oldest first — what has waited longest comes up first. The chain is frozen when the request is created, so changing a chain never moves a request already in flight.\n\n> `type` is left unticked here on purpose. Filtering to one type is what the tabs do, but whether the signed-in person has anything of that type waiting depends on the chains — tick it to see the filter work."
           },
           "response": [],
           "event": [
@@ -626,11 +756,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Everything waiting on your signature, and the whole request log."
     },
     {
       "name": "2 · Employees — موظفو الشركة",
-      "description": "The staff list, the personal file and the staff notes.",
       "item": [
         {
           "name": "List",
@@ -644,7 +774,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/users?role=employee&status=active&project={{projectId}}&search=سعيد&page=1",
+              "raw": "{{baseUrl}}/users?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -745,6 +875,35 @@
           "response": []
         },
         {
+          "name": "One employee, as the coordinator sees him",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{coordinatorToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "**The same url as *One employee* above, with a different token.** Run *Login (HR coordinator)* first.\n\nهدى holds the same `hr` role as ريم, with identical `permissions`. Compare the two replies:\n\n| | ريم / owner | هدى |\n|---|---|---|\n| `salary` | `9000` | **absent** |\n| `payType` | `\"bank\"` | **absent** |\n| `iqamaNumber` | editable | present, refused on PATCH |\n| `data.fields.hidden` | `[]` | `[\"salary\",\"payType\"]` |\n\nA hidden field is **absent from the object, not null** — null means \"nobody filled it in\", and a form must not confuse the two.\n\n`data.fields` comes back on every employee response so the screen knows what to draw without guessing from whichever row happens to be first.\n\nThe same cut applies to `GET /users`, `GET /users/options` and every write: `PATCH /users/:id` with a `salary` in it answers 403 `FIELD_FORBIDDEN`, naming every field at fault rather than the first."
+          },
+          "response": []
+        },
+        {
           "name": "Create",
           "request": {
             "method": "POST",
@@ -764,10 +923,10 @@
                 "users"
               ]
             },
-            "description": "The code (`EMP-xxxx`) is generated. The first password is sent by email when the mail util is switched on; in development it comes back in the reply with `mustChangePassword` set.\n\n`role`: `owner` · `pm` · `engineer` · `supervisor` · `hr` · `finance` · `employee`.",
+            "description": "The code (`EMP-xxxx`) is generated. The first password is sent by email when the mail util is switched on; in development it comes back in the reply with `mustChangePassword` set.\n\n`role`: `owner` · `pm` · `engineer` · `supervisor` · `hr` · `finance` · `employee`.\n\n**`password` is optional.**\n\nLeft out, the man is given the company default (`DEFAULT_PASSWORD`, and\n`najm2026` if nothing is configured) and `mustChangePassword` is set, so\nthe app makes him choose his own at first sign-in.\n\nSent here, that password is his and `mustChangePassword` is NOT set — he\nis being trusted with one somebody chose for him, so he is not marched\nthrough a change he does not need. Minimum six characters.\n\nIt is hashed before it is stored and is never returned by this endpoint\nor any other. If the employee has an email, it is sent to him in the\nwelcome message — so setting one here for a man with an email address\nputs it in his inbox.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"فهد العتيبي\",\n  \"nameEn\": \"Fahad Al-Otaibi\",\n  \"accountNumber\": \"1098765432\",\n  \"email\": \"f.otaibi@najm.sa\",\n  \"phone\": \"+966 55 123 4567\",\n  \"role\": \"employee\",\n  \"jobTitle\": \"فني\",\n  \"department\": \"الصيانة\",\n  \"nationality\": \"سعودي\",\n  \"nationalId\": \"1098765432\",\n  \"projects\": [\n    \"{{projectId}}\"\n  ],\n  \"shift\": \"{{shiftId}}\",\n  \"salary\": 5000,\n  \"payType\": \"bank\",\n  \"hireDate\": \"2026-12-01\"\n}",
+              "raw": "{\n  \"name\": \"فهد العتيبي\",\n  \"nameEn\": \"Fahad Al-Otaibi\",\n  \"accountNumber\": \"1098765432\",\n  \"password\": \"Riyadh#2026\",\n  \"email\": \"f.otaibi@najm.sa\",\n  \"phone\": \"+966 55 123 4567\",\n  \"role\": \"employee\",\n  \"jobTitle\": \"فني\",\n  \"department\": \"الصيانة\",\n  \"nationality\": \"سعودي\",\n  \"nationalId\": \"1098765432\",\n  \"projects\": [\n    \"{{projectId}}\"\n  ],\n  \"shift\": \"{{shiftId}}\",\n  \"salary\": 5000,\n  \"payType\": \"bank\",\n  \"hireDate\": \"2026-12-01\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -775,7 +934,19 @@
               }
             }
           },
-          "response": []
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.user._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('tempUserId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Update",
@@ -1125,25 +1296,173 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/users/{{userId}}",
+              "raw": "{{baseUrl}}/users/{{tempUserId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "users",
-                "{{userId}}"
+                "{{tempUserId}}"
               ]
             },
-            "description": "Refused for anyone with attendance, requests or payroll behind him — suspend him instead, which is what the UI offers."
+            "description": "Deletes **the account *Create* just made**, not whoever `{{userId}}` happens to point at — running this folder top to bottom must not take a seeded employee out from under the folders below it.\n\nA man who has worked cannot simply vanish: attendance, requests and payroll rows refer to him. Stopping him with *Stop / resume* is what you want in almost every real case; delete is for an account created by mistake."
           },
           "response": []
         }
-      ]
+      ],
+      "description": "The staff list, the personal file and the staff notes."
     },
     {
       "name": "3 · Attendance — الحضور والبصمات",
-      "description": "The daily board, the month, and the two ways to fix a day.",
       "item": [
+        {
+          "name": "Manual entry (direct)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/manual",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "manual"
+              ]
+            },
+            "description": "Writes the attendance **now**, with no chain — this is the admin's override, gated on `manual_attendance:create`. The same thing raised from the phone goes through approvals instead.\n\n`movement`: `in` · `out` · `both`.\n\n**`checkInAt` and `checkOutAt` are full timestamps, not clock times.** A bare `\"07:05\"` is not a time the server can place — it does not know the day or the offset — so it is refused with 400 `MISSING_CHECK_IN`. Send an ISO string with the offset (`+03:00`, Riyadh).\n\n`movement` says which of the two to write: `in`, `out` or `both`. A day already locked by an approved payroll is skipped rather than rewritten, so `written` can come back smaller than the list you sent.\n\nThis is the **direct** entry an admin makes. The same thing asked for from a phone goes through the approval chain instead — `POST /me/requests/manual` in the mobile collection.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"users\": [\n    \"{{userId}}\"\n  ],\n  \"dayKey\": \"2026-12-01\",\n  \"projectId\": \"{{projectId}}\",\n  \"movement\": \"both\",\n  \"reason\": \"no_internet\",\n  \"checkInAt\": \"2026-12-01T07:05:00+03:00\",\n  \"checkOutAt\": \"2026-12-01T16:10:00+03:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.records[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('attendanceId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Correct a day",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/correct",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "correct"
+              ]
+            },
+            "description": "Rewrites a time and keeps the old one in `corrections[]`. Refused with `DAY_LOCKED` once an approved payroll has paid that day — history that has been paid for does not move.\n\nSame rule as above: **`checkInAt` / `checkOutAt`, full timestamps.** Sending `checkIn` instead answers 200 and changes nothing — the field is simply not read.\n\nSend only the half you are fixing. `markAbsent: true` wipes both and marks the day absent. A day under an approved payroll is refused with 400 `DAY_LOCKED`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"dayKey\": \"2026-12-01\",\n  \"checkInAt\": \"2026-12-01T07:00:00+03:00\",\n  \"reason\": \"خطأ في التوقيت\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Prepare a range",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/prepare",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "prepare"
+              ]
+            },
+            "description": "Creates the expected rows for a site over a range, so a board exists before anyone punches.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-01\",\n  \"to\": \"2026-12-07\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Close the day",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/attendance/close-day",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance",
+                "close-day"
+              ]
+            },
+            "description": "Marks everyone still unpunched as absent and settles the day. Run it once the last shift has ended.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dayKey\": \"2026-12-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
         {
           "name": "Board (today)",
           "request": {
@@ -1156,7 +1475,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/attendance/board?dayKey=2026-12-03&project={{projectId}}&status=late&page=1",
+              "raw": "{{baseUrl}}/attendance/board?dayKey=2026-12-01&page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1167,26 +1486,35 @@
               "query": [
                 {
                   "key": "dayKey",
-                  "value": "2026-12-03",
+                  "value": "2026-12-01",
+                  "description": "the day to show. `day` is accepted too — they are the same parameter."
+                },
+                {
+                  "key": "search",
+                  "value": "خالد",
+                  "description": "matches ANY column: code, name (ar/en), job title, site, shift, status, source, the check-in and check-out times as hh:mm, and the late/worked minute counts. `q` works as well.",
                   "disabled": true
                 },
                 {
                   "key": "project",
                   "value": "{{projectId}}",
+                  "description": "only men assigned to this site",
                   "disabled": true
                 },
                 {
                   "key": "status",
                   "value": "late",
+                  "description": "comma-separated; narrows alongside search, not instead of it",
                   "disabled": true
                 },
                 {
                   "key": "page",
-                  "value": "1"
+                  "value": "1",
+                  "description": "20 to a page"
                 }
               ]
             },
-            "description": "The live board: a row for **every** person expected today, whether he punched or not. That is why it shows people the raw list does not — absence is an expectation unmet, not a record.\n\n`status`: `present` · `late` · `absent` · `leave` · `off` · `waiting`."
+            "description": "The attendance board: every non-suspended employee for one day, punched\nor not, with the day’s record joined on where there is one.\n\n**`project` is where the man works.** Where he PUNCHED when there is a\npunch — he may have been sent elsewhere for the day — and otherwise the\nsite he is assigned to. `projectSource` says which of the two you are\nlooking at (`punch` or `assigned`), so «expected at» is never drawn as\n«was at». `projectId` is there to click through, and `projects` lists\nevery site he is on when he is on more than one.\n\nBefore, this column was read off the attendance record alone, so it was\nblank for everybody who had not punched yet — exactly the men a\nsupervisor opens this board to chase.\n\n**`search` matches every column the board draws**, including the ones\ncomputed per row rather than stored: `status` is worked out for men with\nno record at all, and `project` may come from the man’s file. It runs\nover the built rows for that reason. Punctuation is searched for, not\nexecuted.\n\n`meta` carries `day`, the `search` as it was read, `matched`, and `staff`\n— the number of people before the search, so an empty result can say\n«0 of 48» rather than just «0»."
           },
           "response": []
         },
@@ -1202,7 +1530,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/attendance?dayKey=2026-12-03&project={{projectId}}&userId={{userId}}&from=2026-12-01&to=2026-12-31&page=1",
+              "raw": "{{baseUrl}}/attendance?dayKey=2026-12-01&page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1212,8 +1540,7 @@
               "query": [
                 {
                   "key": "dayKey",
-                  "value": "2026-12-03",
-                  "disabled": true
+                  "value": "2026-12-01"
                 },
                 {
                   "key": "project",
@@ -1238,10 +1565,72 @@
                 {
                   "key": "page",
                   "value": "1"
+                },
+                {
+                  "key": "source",
+                  "value": "correction",
+                  "disabled": true,
+                  "description": "app | manual | correction | admin. comma-separate for more than one"
                 }
               ]
             },
-            "description": "The actual attendance documents — one per person per work day."
+            "description": "The actual attendance documents — one per person per work day.\n\n> `dayKey` and `from`/`to` are alternatives, not a pair — send one day or a range. `userId` narrows it to one person."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('attendanceId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Corrections — every one",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/attendance?source=correction&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "attendance"
+              ],
+              "query": [
+                {
+                  "key": "source",
+                  "value": "correction",
+                  "description": "app | manual | correction | admin, comma-separated"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-11-30",
+                  "disabled": true
+                },
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Every row that was corrected, across all days.\n\nWith no `dayKey`, `from` or `to`, a filtered list is **not** pinned to\ntoday — `/attendance` on its own still means the board, but asking for\na kind gives you all of them. `meta.scope` says which you got:\n`day`, `range` or `all`.\n\nEach row carries `correction` — who changed it, when, why, and the\nbefore/after — plus `correctionCount`. The full history stays on\n`GET /attendance/:id`."
           },
           "response": []
         },
@@ -1325,13 +1714,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/attendance/{{requestId}}",
+              "raw": "{{baseUrl}}/attendance/{{attendanceId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "attendance",
-                "{{requestId}}"
+                "{{attendanceId}}"
               ]
             },
             "description": "Including the full correction trail — every fix keeps what it replaced."
@@ -1339,43 +1728,29 @@
           "response": []
         },
         {
-          "name": "Manual entry (direct)",
+          "name": "Who may punch from anywhere",
           "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
+            "method": "GET",
+            "header": [],
             "url": {
-              "raw": "{{baseUrl}}/attendance/manual",
+              "raw": "{{baseUrl}}/free-punch/exceptions",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "attendance",
-                "manual"
-              ]
+                "free-punch",
+                "exceptions"
+              ],
+              "query": []
             },
-            "description": "Writes the attendance **now**, with no chain — this is the admin's override, gated on `manual_attendance:create`. The same thing raised from the phone goes through approvals instead.\n\n`movement`: `in` · `out` · `both`.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"users\": [\n    \"{{userId}}\"\n  ],\n  \"dayKey\": \"2026-12-01\",\n  \"projectId\": \"{{projectId}}\",\n  \"movement\": \"both\",\n  \"reason\": \"no_internet\",\n  \"checkIn\": \"07:05\",\n  \"checkOut\": \"16:10\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
+            "description": "The free-punch exception list: the men with no fixed place of work.\n\nA driver on the road, somebody travelling, a man in company housing — the\ngeofence has nothing to measure him against, so the ordinary gates would\nrefuse him every single day. Being on this list waives two checks and two\nonly: `anywhere` drops the site check, `anytime` drops the punch window.\n\nA suspended account, an approved leave, a rest day, a double punch and an\nunbound phone still refuse him exactly as before.\n\nNot paginated, deliberately — an exception list that needs paging has\nstopped being an exception list. `total` is there for the badge on the\nsites screen, so it need not count the array itself."
           },
           "response": []
         },
         {
-          "name": "Correct a day",
+          "name": "Save who may punch from anywhere",
           "request": {
-            "method": "POST",
+            "method": "PUT",
             "header": [
               {
                 "key": "Content-Type",
@@ -1383,102 +1758,35 @@
                 "type": "text"
               }
             ],
-            "url": {
-              "raw": "{{baseUrl}}/attendance/correct",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "attendance",
-                "correct"
-              ]
-            },
-            "description": "Rewrites a time and keeps the old one in `corrections[]`. Refused with `DAY_LOCKED` once an approved payroll has paid that day — history that has been paid for does not move.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"dayKey\": \"2026-12-01\",\n  \"checkIn\": \"07:00\",\n  \"reason\": \"خطأ في التوقيت\"\n}",
+              "raw": "{\n  \"userIds\": [\n    \"{{userId}}\"\n  ],\n  \"anywhere\": true,\n  \"anytime\": true,\n  \"reason\": \"سائق — لا يوجد موقع ثابت\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
-            }
-          },
-          "response": []
-        },
-        {
-          "name": "Prepare a range",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
+            },
             "url": {
-              "raw": "{{baseUrl}}/attendance/prepare",
+              "raw": "{{baseUrl}}/free-punch/exceptions",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
-                "attendance",
-                "prepare"
-              ]
-            },
-            "description": "Creates the expected rows for a site over a range, so a board exists before anyone punches.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"from\": \"2026-12-01\",\n  \"to\": \"2026-12-07\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": []
-        },
-        {
-          "name": "Close the day",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/attendance/close-day",
-              "host": [
-                "{{baseUrl}}"
+                "free-punch",
+                "exceptions"
               ],
-              "path": [
-                "attendance",
-                "close-day"
-              ]
+              "query": []
             },
-            "description": "Marks everyone still unpunched as absent and settles the day. Run it once the last shift has ended.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"dayKey\": \"2026-12-01\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
+            "description": "Replaces the whole list. The screen hands back every ticked box, so a man\nMISSING from `userIds` has had his exception taken away — that is what PUT\nmeans here, and why it is not PATCH.\n\n`anywhere`, `anytime` and `reason` apply to the men being added. Somebody\nalready on the list keeps the reason and the date he was granted it: that\nis a record of a decision already taken, not a field to be refreshed every\ntime an unrelated name is saved. His two flags are still updated, so the\nscreen can turn one off without wiping why he is there.\n\nGranting and withdrawing are both written to the audit log. They are NOT\nwritten to the man’s notes — that file is for lines somebody typed.\n\nReturns the list as it now stands, plus `added` and `removed` counts."
           },
           "response": []
         }
-      ]
+      ],
+      "description": "The daily board, the month, and the two ways to fix a day.\n\n**The writes come first in this folder on purpose.** A freshly seeded database holds no attendance at all, so the board, the records and the summary answer with empty lists until something has been written. Run the folder in order and each read has something to show — and `{{attendanceId}}` gets filled in for *One record*."
     },
     {
       "name": "4 · Shifts — الفترات والورديات",
-      "description": "The seven-day week behind every attendance row.",
       "item": [
         {
           "name": "List",
@@ -1651,11 +1959,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "The seven-day week behind every attendance row."
     },
     {
       "name": "5 · Sites — المواقع",
-      "description": "A site is a project, and its range is what makes a punch valid.",
       "item": [
         {
           "name": "List",
@@ -1913,11 +2221,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "A site is a project, and its range is what makes a punch valid."
     },
     {
       "name": "6 · Leaves — الإجازات",
-      "description": "Balances, and the leaves that approvals have written.",
       "item": [
         {
           "name": "List",
@@ -1931,7 +2239,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/leaves?status=active&type=annual&userId={{userId}}&page=1",
+              "raw": "{{baseUrl}}/leaves?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1970,7 +2278,52 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('leaveId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('leaveId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create directly",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leaves",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves"
+              ]
+            },
+            "description": "HR writing a leave straight in, without a chain. `type`: `annual` · `sick` · `emergency` · `unpaid`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"type\": \"annual\",\n  \"fromKey\": \"2027-03-01\",\n  \"toKey\": \"2027-03-10\",\n  \"reason\": \"إجازة سنوية\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.leave._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('leaveId', v); } catch (e) {}"
                 ]
               }
             }
@@ -1997,6 +2350,57 @@
                 "{{leaveId}}"
               ]
             }
+          },
+          "response": []
+        },
+        {
+          "name": "Balances (everyone)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/leaves/balances?year=2026&page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "balances"
+              ],
+              "query": [
+                {
+                  "key": "year",
+                  "value": "2026"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "name, code, account or job",
+                  "disabled": true
+                },
+                {
+                  "key": "sort",
+                  "value": "remaining",
+                  "description": "name | remaining | used | code",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "active",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Everybody's leave balance — **one row per employee, identical in shape to `GET /leaves/balance/:userId`**.\n\nBoth are built by the same function from the same rows, so a figure on this list and the same man's own page cannot disagree.\n\nNothing is stored. `used` is counted from the leave rows on every call, so a leave approved, extended or cancelled a second ago is already in these numbers.\n\n**Each row**\n\n```json\n{ \"year\": 2026,\n  \"user\": { \"id\": \"...\", \"code\": \"EMP-0150\", \"name\": \"...\", \"jobTitle\": \"...\", \"status\": \"active\" },\n  \"entitlement\": { \"annual\": 30, \"contract\": 30, \"carriedOver\": 0,\n                   \"companyDefault\": 30, \"isCustom\": false, \"source\": \"company\" },\n  \"used\": { \"annual\": 17, \"sick\": 2, \"unpaid\": 0 },\n  \"usedTotal\": 19,\n  \"remaining\": { \"annual\": 13, \"annualRaw\": 13 },\n  \"leaves\": 3 }\n```\n\n`remaining.annual` floors at 0; `annualRaw` goes negative for a man who took more than he is owed, because that is a fact worth seeing. `entitlement.source` says where his allowance came from — `year`, `contract` or `company`.\n\n**Query**\n\n| | |\n|---|---|\n| `year` | default this one |\n| `search` | name, code, account number or job |\n| `status` `role` `projectId` | narrow the staff list |\n| `sort` | `name` (default) · `remaining` — least left first, the order the screen wants · `used` — heaviest first · `code` |\n\n**`meta`** covers the whole filter, not just the page, so the totals do not change as you page through: `totalEntitlement`, `totalUsed`, `totalUsedAllTypes`, `totalRemaining`, `totalLeaves`, plus `overrun` (men who took more than they are owed) and `untouched` (men who took none).\n"
           },
           "response": []
         },
@@ -2029,12 +2433,47 @@
                 }
               ]
             },
-            "description": "Entitlement, taken and remaining per type."
+            "description": "One employee’s leave balance for a year.\n\n**Nothing deducts from a stored balance, because there is no stored\nbalance to deduct from.** `used` is counted from his leave rows every\ntime this is asked, so approving a leave lowers what is left by the act\nof existing, and cancelling one gives the days back. No client sends a\ndeduction, and none should — a number written down in two places\neventually disagrees with itself.\n\nWhat CAN be set is the allowance those days count against:\n\n- `user.leaveEntitlement` — this man’s own figure, when his contract\n  says something other than the company’s. Left unset he follows the\n  company. `0` is a real value and is respected.\n- `user.leaveCarryOver` — last year’s remainder, added on top.\n- `settings.leave.annualDays` — the company figure, for everybody with\n  no number of their own.\n\nBoth employee fields are ordinary fields on `PATCH /users/:id`, behind\nthe usual field rules.\n\n`entitlement` breaks the total down (`contract`, `carriedOver`,\n`companyDefault`, `isCustom`) so the screen can show WHY it is not the\nusual number. `remaining.annualRaw` is the unclamped figure: a man who\noverran shows negative there, which `remaining.annual` would hide."
           },
           "response": []
         },
         {
-          "name": "Create directly",
+          "name": "Set the allowance",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"year\": 2026,\n  \"entitlement\": {\n    \"annual\": 20\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/leaves/balance/{{userId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "balance",
+                "{{userId}}"
+              ]
+            },
+            "description": "Sets what a man is **allowed**. It cannot set what he has **left** —\nthat is counted from his leave rows every time it is asked, and is not\na number anybody stores. See `Balance` for why.\n\n| field | |\n|---|---|\n| `entitlement.annual` | days for the year. `null` puts him back on the company figure |\n| `year` | the year it applies to. **Leave it out** to set his standing contract instead |\n| `carryOver` | days brought forward, added on top |\n| `reason` | goes on his staff file next to the change |\n\n**Send `year` unless you mean the contract.** Without it the figure\napplies to every year that has no figure of its own, including years\nalready closed — one number edited in December would restate what he\nhad left last January. A year already settled should stay settled.\n\n`entitlement.source` in the answer says which of the three the figure\ncame from: `year`, `contract` or `company`."
+          },
+          "response": []
+        },
+        {
+          "name": "Extend",
           "request": {
             "method": "POST",
             "header": [
@@ -2044,25 +2483,62 @@
                 "type": "text"
               }
             ],
-            "url": {
-              "raw": "{{baseUrl}}/leaves",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "leaves"
-              ]
-            },
-            "description": "HR writing a leave straight in, without a chain. `type`: `annual` · `sick` · `emergency` · `unpaid`.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"type\": \"annual\",\n  \"fromKey\": \"2027-03-01\",\n  \"toKey\": \"2027-03-10\",\n  \"reason\": \"إجازة سنوية\"\n}",
+              "raw": "{\n  \"days\": 7,\n  \"toKey\": \"2027-03-17\",\n  \"reason\": \"تاجيل السفر\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
-            }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/leaves/{{leaveId}}/extend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "{{leaveId}}",
+                "extend"
+              ]
+            },
+            "description": "Pushes a leave's end date out and charges the extra days to his balance.\n\n**The extra days come off automatically.** Nothing is deducted from a stored number, because there is no stored number — `used` is counted from the leave rows every time it is asked. Moving `toKey` **is** the deduction. Send no deduction of your own.\n\nThe answer carries `balance`, read back the same way `GET /leaves/balance/:userId` reads it, so you need no second call:\n\n```json\n{ \"added\": 7, \"toKey\": \"2031-05-17\", \"returnKey\": \"2031-05-18\",\n  \"balance\": { \"used\": { \"annual\": 17 },\n               \"remaining\": { \"annual\": 13, \"annualRaw\": 13 } } }\n```\n\n| body | |\n|---|---|\n| `days` | how many to add |\n| `toKey` | the new end date |\n| `reason` | kept on the extension |\n\nSend either, or both. **Sent together they must agree** — `days` counted from the current end must land on `toKey`, or it is refused with `EXTENSION_MISMATCH` showing both numbers. Reconciling them silently would mean guessing which one the user meant.\n\nAn extension running from December into January is charged to **January** for the part that lands there; the year it reports is the year `toKey` falls in.\n\nHe **can** be extended past his allowance — HR may still grant it — and then `remaining.annual` is `0` while `annualRaw` goes negative. The overrun is a fact worth seeing, and clamping it at zero is how that fact gets lost.\n\nComing back early (`/return`) and cancelling both hand the days back, and both answer with the same `balance` block.\n"
+          },
+          "response": []
+        },
+        {
+          "name": "Confirm the return",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"returnKey\": \"2027-03-15\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/leaves/{{leaveId}}/return",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "leaves",
+                "{{leaveId}}",
+                "return"
+              ]
+            },
+            "description": "Records the day he actually walked back in, and finishes the leave.\n\n`returnKey` here is the REAL return. The leave already carries the day\nhe was due back (`returnKey` on the row, set when it was granted); the\nconfirmed one is stored separately as `returnedKey`, because the gap\nbetween the two is the whole point and a single field would lose it.\n\nThree things can have happened and the answer names which:\n\n- **early** — the unused tail is handed back. Those days stop being\n  leave, he can punch on them, and they stop counting against his\n  balance. `daysGivenBack` says how many; the leave is shortened to the\n  day before he returned.\n- **on time** — nothing to adjust.\n- **late** — the extra days are NOT quietly turned into leave. They are\n  left as whatever attendance makes of them, and `lateBy` says how many,\n  so somebody decides on purpose whether to extend the leave or treat it\n  as absence.\n\nOmit `returnKey` and today is assumed. A day on or before the leave\nstarts is refused (`BAD_RANGE`)."
           },
           "response": []
         },
@@ -2125,11 +2601,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Balances, and the leaves that approvals have written."
     },
     {
       "name": "7 · Documents — انتهاء الوثائق",
-      "description": "Iqamas, passports, licences — and the warning before they lapse.",
       "item": [
         {
           "name": "List",
@@ -2143,7 +2619,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/documents?type=iqama&userId={{userId}}&page=1",
+              "raw": "{{baseUrl}}/documents?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -2182,6 +2658,25 @@
               }
             }
           ]
+        },
+        {
+          "name": "One document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/documents/{{documentId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents",
+                "{{documentId}}"
+              ]
+            },
+            "description": "One document with its holder attached.\n\n`daysLeft` is counted here rather than stored, the same as in the list: a\nstored countdown is wrong by one every midnight. Negative means it has\nalready expired."
+          },
+          "response": []
         },
         {
           "name": "Expiring",
@@ -2253,13 +2748,7 @@
           "name": "Create",
           "request": {
             "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
+            "header": [],
             "url": {
               "raw": "{{baseUrl}}/documents",
               "host": [
@@ -2270,14 +2759,89 @@
               ]
             },
             "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "userId",
+                  "value": "{{userId}}",
+                  "type": "text",
+                  "description": "the employee. use workerId instead for a rental worker"
+                },
+                {
+                  "key": "type",
+                  "value": "iqama",
+                  "type": "text"
+                },
+                {
+                  "key": "number",
+                  "value": "2411223344",
+                  "type": "text"
+                },
+                {
+                  "key": "issueKey",
+                  "value": "2025-06-30",
+                  "type": "text"
+                },
+                {
+                  "key": "expiryKey",
+                  "value": "2027-06-30",
+                  "type": "text"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "pick a pdf or an image, 8 MB at most. optional — leave it out to record the paper without a scan"
+                },
+                {
+                  "key": "fileName",
+                  "value": "iqama.pdf",
+                  "type": "text",
+                  "disabled": true,
+                  "description": "overrides the uploaded filename on the record"
+                },
+                {
+                  "key": "note",
+                  "value": "",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Records a document and stores the scan in one call.\n\nSend it as **form-data** and attach the file under `file` — it is saved\nto storage and the row points at it.\n\nA JSON body still works for anything already built: send\n`\"file\": { \"url\": \"...\", \"name\": \"...\" }` with a url from `POST /uploads`.\n\nAccepts pdf and images, 8 MB at most; anything else is\n`400 UNSUPPORTED_FILE_TYPE`. Replacing the scan through `PATCH /documents/:id`\ndeletes the one it replaced, and deleting the document deletes its file."
+          },
+          "response": []
+        },
+        {
+          "name": "Create — file already uploaded",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
               "mode": "raw",
-              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"type\": \"iqama\",\n  \"number\": \"2411223344\",\n  \"expiryKey\": \"2027-06-30\",\n  \"issueKey\": \"2025-06-30\"\n}",
+              "raw": "{\n  \"userId\": \"{{userId}}\",\n  \"type\": \"iqama\",\n  \"number\": \"2411223344\",\n  \"issueKey\": \"2025-06-30\",\n  \"expiryKey\": \"2027-06-30\",\n  \"file\": {\n    \"url\": \"{{uploadUrl}}\",\n    \"name\": \"iqama.pdf\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
-            }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "documents"
+              ]
+            },
+            "description": "The other way in: the scan went up through `POST /uploads` first and\nthis records the paper against the url that came back.\n\nRun **Upload a file** before this — it stores `{{uploadUrl}}`.\n\nUse *Create* instead to send the file and the fields together in one\nrequest, which is one round trip rather than two."
           },
           "response": []
         },
@@ -2373,11 +2937,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Iqamas, passports, licences — and the warning before they lapse."
     },
     {
       "name": "8 · Custody — العهد",
-      "description": "What each man is holding, and what it is worth.",
       "item": [
         {
           "name": "List",
@@ -2606,11 +3170,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "What each man is holding, and what it is worth."
     },
     {
       "name": "9 · Clearance — إخلاء الطرف",
-      "description": "Nobody leaves holding something.",
       "item": [
         {
           "name": "List",
@@ -2624,7 +3188,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/clearance?status=open&page=1",
+              "raw": "{{baseUrl}}/clearance?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -2741,12 +3305,70 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Nobody leaves holding something."
     },
     {
       "name": "10 · Rental workers — العمالة الإيجارية",
-      "description": "Hired labour: the men, their days, and what they are owed.",
       "item": [
+        {
+          "name": "Statements (all workers)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/statements?page=1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "statements"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "name, code, iqama, job or supplier",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "active",
+                  "description": "omit for كل الحالات",
+                  "disabled": true
+                },
+                {
+                  "key": "project",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "pending",
+                  "value": "1",
+                  "description": "adds extras not yet carried on",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The كشوف الحساب tab — every worker's statement on one page, rather than opening them one at a time.\n\nThe balance is **not a stored number**. It is the sum of a worker's own statement lines, and each column is a slice of that same sum, so they cannot drift apart:\n\n| column | on screen | what it is |\n|---|---|---|\n| `dues` | المستحقات | credits off a rental attendance sheet — days he worked |\n| `extras` | إضافات مرحلة | extras carried onto his statement |\n| `manual` | بنود يدوية | credits typed in by hand — سلفة, بدل سكن |\n| `spent` | المصروف | everything debited — paid out or deducted |\n| `balance` | الرصيد المستحق | `dues + extras + manual − spent` |\n| `movements` | الحركات | how many lines make it up |\n\nEach is given on its own, so the screen never has to work one out by subtraction.\n\n**A negative `balance` is real** — a man advanced more than he has worked owes the company — and is never clamped to zero here.\n\n`meta.totalDue` is «إجمالي المستحق للعمال»: across every worker the filter matches, not just the twenty on this page, so it does not change as you page through.\n\n**Query**\n\n| | |\n|---|---|\n| `search` | name, code, iqama, job or supplier — the one search box |\n| `status` | `active` `pending` `stopped`; omit for كل الحالات |\n| `project` | one project |\n| `from` / `to` | limit to a period. Omitted, it is his whole statement. A range typed backwards is read the way it was meant |\n| `pending=1` | adds `stagedExtras`: approved extras **not yet** carried onto the statement. Deliberately outside the balance — nobody is owed them until somebody moves them — but it is what the office looks at before a payroll run. Costs a second query, so it is asked for rather than always paid for |\n"
+          },
+          "response": []
+        },
         {
           "name": "Workers",
           "request": {
@@ -3015,12 +3637,33 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "TODO · DELETE /rental-workers/:id/ledger/:lineId",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/rental-workers/{{userId}}/ledger/{{lineId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "rental-workers",
+                "{{userId}}",
+                "ledger",
+                "{{lineId}}"
+              ]
+            },
+            "description": "**Not documented yet.**\n\nThis route exists on the server and the generator put a stub here so\nit would not go unnoticed. Replace the name, fill in a real body and\nwrite what it is for — then it is carried across untouched on every\nrebuild from here on."
+          },
+          "response": []
         }
-      ]
+      ],
+      "description": "Hired labour: the men, their days, and what they are owed."
     },
     {
       "name": "11 · Rental attendance — مسيرات العمالة",
-      "description": "The day sheets that become the rental payroll.",
       "item": [
         {
           "name": "Sheets",
@@ -3034,7 +3677,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/rental-attendance?status=draft&project={{projectId}}&page=1",
+              "raw": "{{baseUrl}}/rental-attendance?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3216,11 +3859,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "The day sheets that become the rental payroll."
     },
     {
       "name": "12 · Extras — الإضافيات",
-      "description": "Friday work, overtime and occasion pay.",
       "item": [
         {
           "name": "List",
@@ -3234,7 +3877,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/extras?status=draft&type=friday&project={{projectId}}&page=1",
+              "raw": "{{baseUrl}}/extras?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3301,7 +3944,19 @@
               ]
             }
           },
-          "response": []
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.extra.rows[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('rowId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Create",
@@ -3419,7 +4074,7 @@
                 "pay"
               ]
             },
-            "description": "`pay`: `none` not yet · `paid` paid in cash · `settled` taken through the payroll · `account` posted to his statement.",
+            "description": "`pay`: `none` not yet · `paid` paid in cash · `settled` taken through the payroll · `account` posted to his statement.\n\n`pay` is `none` | `cash` | `payroll` — paid in hand, or carried to the month's run. The row id comes from *One sheet*; rows are a subdocument of the sheet, not a collection of their own.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"pay\": \"paid\"\n}",
@@ -3456,11 +4111,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Friday work, overtime and occasion pay."
     },
     {
       "name": "13 · Safety and stock — السيفتي والمخزون",
-      "description": "What is on the shelf, what came in, what went out.",
       "item": [
         {
           "name": "Items",
@@ -3474,7 +4129,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/safety/items?low=true&page=1",
+              "raw": "{{baseUrl}}/safety/items?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3494,7 +4149,7 @@
                 }
               ]
             },
-            "description": "`meta` carries how many lines there are, how many are below their minimum, and the total units in stock."
+            "description": "`meta` carries how many lines there are, how many are below their minimum, and the total units in stock.\n\n> `low=true` is left unticked so the list comes back whole. Ticked, it is the reorder screen: everything at or under its `minQuantity`.\n\nThe shelf carries **16 lines**, and each one declares its own sizes — `variantLabel` (`المقاس` / `النوع`) with `variantOptions`. Boots and rubber boots are numbers 40–45; coveralls, harnesses and rain jackets are letters S–XXL; helmets and vests are `عامل` / `مهندس`. An item with neither has `variantLabel: null`. Nothing is hard-coded on the client, and a new size is stocked without shipping a build."
           },
           "response": [],
           "event": [
@@ -3627,7 +4282,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/safety/shipments?status=pending&page=1",
+              "raw": "{{baseUrl}}/safety/shipments?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3694,7 +4349,19 @@
               }
             }
           },
-          "response": []
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.shipment._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('shipmentId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Receive it",
@@ -3769,7 +4436,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/safety/issues?userId={{userId}}&itemId={{itemId}}&page=1",
+              "raw": "{{baseUrl}}/safety/issues?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3779,22 +4446,73 @@
               ],
               "query": [
                 {
+                  "key": "search",
+                  "value": "خالد",
+                  "description": "matches the name on the row, the item name and the variant. `q` works too. The name and item are FROZEN onto the row when the kit is handed over, so this finds a man by the name he had that day — which is what a log should do.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "description": "issued on or after this day (inclusive)",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "description": "issued on or before this day (inclusive). Either side works alone, and a range typed backwards is read the way it was meant.",
+                  "disabled": true
+                },
+                {
+                  "key": "holder",
+                  "value": "staff",
+                  "description": "`staff` or `rental` — a row holds one or the other, never both, so this asks the question without the caller knowing which field is which",
+                  "disabled": true
+                },
+                {
                   "key": "userId",
                   "value": "{{userId}}",
+                  "description": "one employee’s record",
+                  "disabled": true
+                },
+                {
+                  "key": "workerId",
+                  "value": "{{workerId}}",
+                  "description": "one rental worker’s record",
                   "disabled": true
                 },
                 {
                   "key": "itemId",
                   "value": "{{itemId}}",
+                  "description": "one item",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "description": "issued against this site",
+                  "disabled": true
+                },
+                {
+                  "key": "variant",
+                  "value": "L",
+                  "description": "the size or variant handed over",
+                  "disabled": true
+                },
+                {
+                  "key": "earlyOnly",
+                  "value": "true",
+                  "description": "only re-issues inside the item’s reuse window",
                   "disabled": true
                 },
                 {
                   "key": "page",
-                  "value": "1"
+                  "value": "1",
+                  "description": "20 to a page"
                 }
               ]
             },
-            "description": "The issue log — who got what, when, on whose order."
+            "description": "The issue log: every piece of kit handed to anybody, newest first.\n\nEvery filter below narrows TOGETHER with the others, and with the\nsearch — none of them replaces another.\n\n`meta.pieces` totals the quantities on the page and `meta.earlyOnPage`\ncounts the early re-issues in it, so the tab can badge without a second\nrequest."
           },
           "response": []
         },
@@ -3832,12 +4550,57 @@
             "description": "Checks one man against one item before ordering: when he last had one, and whether that is inside the item's re-issue window."
           },
           "response": []
+        },
+        {
+          "name": "Engineer orders",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/safety/orders",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "orders"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "approved",
+                  "description": "pending | approved | rejected | cancelled",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "description": "only orders raised for this site",
+                  "disabled": true
+                },
+                {
+                  "key": "requesterId",
+                  "value": "{{userId}}",
+                  "description": "only orders from this engineer",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "20 to a page",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The order book for the «طلبات المهندسين» tab.\n\nAn order IS a request of type `safety`: an engineer asks for kit for named\nmen, it goes up the approval chain, and approving it issues the stock in\nthe same movement. There is no «approved but not yet collected» state in\nbetween, so this is a book to read, not a queue to work through.\n\nThe storekeeper filters to `approved` to print what went out and to whom;\nthe engineer filters to `pending` to see what he is still waiting on.\n\nRows come off the request payload rather than the issue log, because an\norder that was REFUSED still has rows worth reading and the issue log has\nnothing to say about one. `issued` is what actually left the shelf, and is\nnull until the order is approved.\n\n`meta.ready` and `meta.waiting` are the two tab badges."
+          },
+          "response": []
         }
-      ]
+      ],
+      "description": "What is on the shelf, what came in, what went out."
     },
     {
       "name": "14 · Equipment — المعدات",
-      "description": "Machines and vehicles, and which site has them.",
       "item": [
         {
           "name": "List",
@@ -3851,7 +4614,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/equipment?status=free&type=machine&project={{projectId}}&page=1",
+              "raw": "{{baseUrl}}/equipment?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3917,7 +4680,7 @@
                 "{{equipmentId}}"
               ]
             },
-            "description": "With where it has been."
+            "description": "The machine with its whole assignment log — every stay it has had, each with\n`fromKey`/`toKey` and, where somebody recorded them, `fromAt`/`toAt`.\n\nThe list above leaves `assignments` out on purpose (it is the long field);\nthis is where the history lives."
           },
           "response": []
         },
@@ -4008,10 +4771,10 @@
                 "assign"
               ]
             },
-            "description": "Marks it busy and starts counting its days against that site.",
+            "description": "Puts the machine on a site and opens a stay in its assignment log.\n\n**When it arrived.** Three shapes, the same three the phone sends, because\nboth clients write into one log:\n\n- `fromKey` + `fromTime` — two pickers, `\"2026-12-01\"` and `\"07:30\"`\n- `fromAt` — one full instant, `\"2026-12-01T07:30:00+03:00\"`\n- neither — now\n\n`fromKey` alone still works and records no hour; an arrival nobody timed is\nunknown, not midnight, so `fromAt` comes back `null` rather than 00:00.\n\n**The day is what is billed.** `fromKey`/`toKey` drive `daysBetween`, the\ncost of a stay and the project cost report, exactly as before. The hours are\nthe log being precise about a lorry that turned up at four in the afternoon.\n\nMoving a machine that is already out closes its open stay at the same moment\nthe new one starts — no gap, no overlap. An hour earlier than the one it\nreached its current site is refused with `BAD_RANGE`.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"fromKey\": \"2026-12-01\"\n}",
+              "raw": "{\n  \"projectId\": \"{{projectId}}\",\n  \"fromKey\": \"2026-12-01\",\n  \"fromTime\": \"07:30\",\n  \"note\": \"وصلت مع سائق المقاول\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -4043,10 +4806,10 @@
                 "release"
               ]
             },
-            "description": "Closes the period and frees the machine.",
+            "description": "Closes the open stay and sends the machine back to the yard — or straight\ninto maintenance with `maintenance: true`.\n\nTakes `toKey` + `toTime`, a full `toAt`, or nothing for now.\n\n`data.stay` carries the finished row: `days` (both ends inclusive — what it\nis charged), `cost` (`days × dailyRate`), and `hours`, which is only present\nwhen both ends were timed and is **never** what the cost is built from. Two\nhours on site is still a day on the rate.\n\nReleased on the day it arrived is normal. Released at an earlier HOUR than it\narrived is `BAD_RANGE`.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"toKey\": \"2026-12-20\"\n}",
+              "raw": "{\n  \"toKey\": \"2026-12-20\",\n  \"toTime\": \"16:00\",\n  \"maintenance\": false\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -4079,12 +4842,69 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Engineer entries",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/equipment/movements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "equipment",
+                "movements"
+              ],
+              "query": [
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "description": "only this site",
+                  "disabled": true
+                },
+                {
+                  "key": "by",
+                  "value": "{{userId}}",
+                  "description": "only what this engineer recorded",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-12-01",
+                  "description": "stays that STARTED on or after this day",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "description": "stays that started on or before this day",
+                  "disabled": true
+                },
+                {
+                  "key": "open",
+                  "value": "true",
+                  "description": "only machines still standing on a site",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "20 to a page",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Every stay every machine has had, newest first, flattened across the whole\nyard — the «تسجيلات المهندسين» tab.\n\n`GET /equipment/:id` already tells you one machine’s history. This answers\nthe other question, the one the office asks on a Sunday morning: what did\nthe engineers record this week?\n\nIt reads the assignment log rather than the audit trail, because the log is\nwhat the invoice is built from — an audit line can be written and still\ndescribe nothing that was billed.\n\n`days` and `cost` count BOTH end days, the same as everywhere else: a\nmachine on site for part of a day is charged that day. `fromAt`/`toAt` are\nthe hours an engineer recorded, when he recorded any, and never change the\ncost. An open stay is counted up to today."
+          },
+          "response": []
         }
-      ]
+      ],
+      "description": "Machines and vehicles, and which site has them."
     },
     {
       "name": "15 · Messages — الرسائل",
-      "description": "Circulars, warnings and letters, and who actually read them.",
       "item": [
         {
           "name": "Sent",
@@ -4098,7 +4918,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/messages?type=warning&page=1",
+              "raw": "{{baseUrl}}/messages?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -4134,6 +4954,85 @@
           ]
         },
         {
+          "name": "Send",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages"
+              ]
+            },
+            "description": "Sends a circular, letter or warning. The audience is worked out and\n**frozen into receipts at this moment** — who was on the site today is\nwho gets it, and a man added to the site tomorrow does not.\n\nSuspended accounts are always left out: a man who has left does not\nneed a circular, and a warning to him would never be read.\n\n`target` picks how the audience is named:\n\n| target | who gets it | send with |\n|---|---|---|\n| `all` | everybody still employed | — |\n| `project` | everybody on one site | `projectId` |\n| `role` | everybody holding one role | `role` |\n| `users` | the people you name | `users` (ids) |\n\nFor `users`, the list may be sent as **`users`**, `userIds` or `to` —\nall three are the same parameter. `users` reads best next to\n`target: \"users\"`.\n\nTwo different refusals, so a failure says which mistake it was:\n`NO_USERS_PICKED` means no list arrived at all, `NO_RECIPIENTS` means\nthe people named are suspended or no longer here.\n\nIf SOME of the named people can be reached the letter still goes, and\nthe answer carries `picked` and `skipped` so the screen can say who\nmissed it rather than reporting a clean send.\n\n`needsReply` (or `needReply`) makes it a message that must be answered,\nnot merely opened — reading it does not clear it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"circular\",\n  \"subject\": \"تعميم بخصوص مواعيد الدوام\",\n  \"body\": \"يبدأ الدوام الساعة السابعة صباحاً اعتباراً من الأحد القادم.\",\n  \"target\": \"project\",\n  \"projectId\": \"{{projectId}}\",\n  \"needsReply\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.message._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('messageId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send to chosen people",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages"
+              ]
+            },
+            "description": "The same endpoint, addressed to named people instead of a whole site.\n\nSend the employee ids as `users` (or `userIds`, or `to` — one\nparameter under three names). Everything else is as «Send» above.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"letter\",\n  \"subject\": \"خطاب\",\n  \"body\": \"السلام عليكم ورحمة الله، نحيطكم علماً بما يلي.\",\n  \"target\": \"users\",\n  \"users\": [\n    \"{{ownerId}}\"\n  ],\n  \"needsReply\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": []
+        },
+        {
           "name": "One message",
           "request": {
             "method": "GET",
@@ -4153,7 +5052,43 @@
                 "messages",
                 "{{messageId}}"
               ]
-            }
+            },
+            "description": "One message, with every recipient's **whole conversation**.\n\n`reply` / `repliedAt` on a receipt are still the FIRST answer — that is what \"he answered the warning\" means, and it is what closes one. But a man may write several times, and all of it is here:\n\n| field | |\n|---|---|\n| `conversations[]` | one per recipient: `user`, `readAt`, `reply` (first answer), `repliedAt`, `count`, `lastReply`, `lastAt`, `lastBy`, and `thread[]` — every line, oldest first |\n| `conversations[].thread[]` | `{ reply, mine, name, at, lineId }`. `mine` is from the SENDER's side here |\n| `timeline[]` | every line across every recipient in the order things were said, with what went to all of them folded back to one |\n| `pending` | has not read it |\n| `awaitingReply` | read it, has not answered (only when `needReply`) |\n\nEach recipient reads his own conversation through `GET /me/inbox/:id`, and never anybody else's.\n"
+          },
+          "response": []
+        },
+        {
+          "name": "Write back to a recipient",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reply\": \"تمام، كلمني بكرة\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/messages/{{messageId}}/reply",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages",
+                "{{messageId}}",
+                "reply"
+              ]
+            },
+            "description": "The desk writes back into a recipient's conversation.\n\nA message is a **conversation, not one line each way**. Each recipient has his own conversation with the desk — a warning to five men means five private threads, so no one sees another's excuses — and either side may write as many times as they like.\n\n| body | |\n|---|---|\n| `reply` | the text |\n(This example omits `to`, so it answers everyone on the message.)\n\n| `to` | one recipient's user id. **Omitted**, the line goes to everybody on the message, written into each conversation and folded back to one in the sender's view, so he is not shown saying it twice |\n\nNot restricted to whoever sent the message: an HR desk is several people, and the man expects an answer from the department. Every line records who wrote it.\n\nRead the conversations back from `GET /messages/:id` → `conversations[].thread`.\n"
           },
           "response": []
         },
@@ -4190,39 +5125,6 @@
           "response": []
         },
         {
-          "name": "Send",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/messages",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "messages"
-              ]
-            },
-            "description": "`target`: `all` everyone · `users` with `users: []` · `project` with `projectId` · `role` with `role`.\n\nThe audience is **frozen into receipts at send**, so a man hired tomorrow never finds yesterday's circular in his inbox.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"type\": \"circular\",\n  \"subject\": \"تعميم بخصوص مواعيد الدوام\",\n  \"body\": \"يبدأ الدوام الساعة السابعة صباحاً اعتباراً من الأحد القادم.\",\n  \"target\": \"project\",\n  \"projectId\": \"{{projectId}}\",\n  \"needsReply\": false\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": []
-        },
-        {
           "name": "Delete",
           "request": {
             "method": "DELETE",
@@ -4245,12 +5147,31 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "TODO · GET /messages/incoming",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/messages/incoming",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "messages",
+                "incoming"
+              ]
+            },
+            "description": "**Not documented yet.**\n\nThis route exists on the server and the generator put a stub here so\nit would not go unnoticed. Replace the name, fill in a real body and\nwrite what it is for — then it is carried across untouched on every\nrebuild from here on."
+          },
+          "response": []
         }
-      ]
+      ],
+      "description": "Circulars, warnings and letters, and who actually read them."
     },
     {
       "name": "16 · Payroll — رواتب الشركة",
-      "description": "The month: deductions, decisions, and the approval that locks it.",
       "item": [
         {
           "name": "Runs",
@@ -4264,7 +5185,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/payroll?status=draft&kind=staff&page=1",
+              "raw": "{{baseUrl}}/payroll?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -4305,6 +5226,51 @@
           ]
         },
         {
+          "name": "Run the month",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payroll",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payroll"
+              ]
+            },
+            "description": "Reads the attendance and works out the pay:\n\n```\ndaily          = salary / 30\nlate (minute)  = max(0, lateMinutes - monthlyGrace) × daily / workdayMinutes\nlate (quarter) = lateMinutes > threshold ? daily / 4 : 0\nabsence        = absentDays × daily × (double ? 2 : 1)\nnet            = salary - deductions + approved extras\n```\n\nThe deduction rules in force are **frozen onto the run**, so changing the settings afterwards never rewrites a month already calculated.\n\n`decisionMode: \"manual\"` leaves each deduction for a human to decide and blocks approval with `DECISIONS_PENDING` until every one is settled.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"month\": \"2026-11\",\n  \"kind\": \"staff\",\n  \"projectId\": null,\n  \"decisionMode\": \"auto\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.payroll._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('payrollId', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "One run",
           "request": {
             "method": "GET",
@@ -4335,7 +5301,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "if (j.data && j.data.run && j.data.run.rows && j.data.run.rows[0] && j.data.run.rows[0]._id !== undefined) pm.collectionVariables.set('rowId', j.data && j.data.run && j.data.run.rows && j.data.run.rows[0] && j.data.run.rows[0]._id);"
+                  "try { const v = j.data.payroll.rows[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('rowId', v); } catch (e) {}"
                 ]
               }
             }
@@ -4365,39 +5331,6 @@
               ]
             },
             "description": "One man's slip, with the workings broken out line by line."
-          },
-          "response": []
-        },
-        {
-          "name": "Run the month",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json",
-                "type": "text"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/payroll",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "payroll"
-              ]
-            },
-            "description": "Reads the attendance and works out the pay:\n\n```\ndaily          = salary / 30\nlate (minute)  = max(0, lateMinutes - monthlyGrace) × daily / workdayMinutes\nlate (quarter) = lateMinutes > threshold ? daily / 4 : 0\nabsence        = absentDays × daily × (double ? 2 : 1)\nnet            = salary - deductions + approved extras\n```\n\nThe deduction rules in force are **frozen onto the run**, so changing the settings afterwards never rewrites a month already calculated.\n\n`decisionMode: \"manual\"` leaves each deduction for a human to decide and blocks approval with `DECISIONS_PENDING` until every one is settled.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"month\": \"2026-11\",\n  \"kind\": \"staff\",\n  \"projectId\": null,\n  \"decisionMode\": \"auto\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
           },
           "response": []
         },
@@ -4488,11 +5421,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "The month: deductions, decisions, and the approval that locks it."
     },
     {
       "name": "17 · Role cards — بطاقات الصلاحيات",
-      "description": "The role is a string on the user; the card is what it may do.",
       "item": [
         {
           "name": "All cards",
@@ -4609,12 +5542,269 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Which fields can be governed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/field-rules",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "field-rules"
+              ]
+            },
+            "description": "The catalogue the rules grid is drawn from — every field of the employee record with its Arabic label and its group, so the screen never carries a hard-coded list:\n\n```json\n{ \"key\": \"salary\", \"label\": \"الراتب\", \"group\": \"pay\" }\n{ \"key\": \"name\",   \"label\": \"الاسم\",  \"group\": \"basic\", \"locked\": true }\n```\n\n`locked: true` means the field can never be hidden — without a name, a code, a role and a status there is no row to draw and no way back out of a bad rule.\n\n`data.mine` is the **caller's own** levels, so a client can ask once instead of working out what is missing from a response."
+          },
+          "response": []
+        },
+        {
+          "name": "Set the columns this role may see",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"permissions\": [\n    \"dashboard:view\",\n    \"employees:view\",\n    \"employees:create\",\n    \"employees:update\",\n    \"leaves:view\",\n    \"leaves:approve\",\n    \"documents:view\",\n    \"documents:create\",\n    \"employees:col:code\",\n    \"employees:col:name\",\n    \"employees:col:phone\",\n    \"employees:col:iq\",\n    \"employees:col:jobTitle\",\n    \"reports:attendance:view\"\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/roles/hr/permissions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "hr",
+                "permissions"
+              ]
+            },
+            "description": "A role has no separate field-rules endpoint any more, because it has\nnothing separate to store. Its say in WHICH FIELDS of an employee its\npeople see is the `employees:col:…` keys in this same list.\n\n  employees:col:*      every column\n  employees:col:none   none but the locked ones (code, name, status)\n  employees:col:iq     the iqama number — the short name the grid uses\n                       and the field key (`iqamaNumber`) both work\n\nColumn and report names are NOT checked against a list: the screens own\nthose vocabularies and they grow. A name that matches no field grants\nnothing and comes back in `unmatchedColumns`, so a typo is not silent.\n\nThe list replaces what was there, and binds everyone on the role on\ntheir very next request — no new token, no cache to clear."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"the column keys were stored, not rejected\", () =>",
+                  "  pm.expect(d.role.columns).to.include(\"employees:col:iq\"));",
+                  "pm.test(\"and the reply says what they work out to\", () =>",
+                  "  pm.expect(d.fieldRules.salary).to.eql(\"hidden\"));",
+                  "if (d.unmatchedColumns.length) console.log(\"columns matching no field:\", d.unmatchedColumns);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read a role’s field rules",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/roles/hr/field-rules",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "hr",
+                "field-rules"
+              ]
+            },
+            "description": "Read-only, and computed from the `employees:col:…` keys — the rules\ngrid draws from this rather than working the levels out itself.\n\n`columns.mode` says where the answer came from:\n  all          the role holds employees:col:*\n  listed       it holds a list of columns\n  ungoverned   it holds no column key at all, so nothing is hidden\n\n`withOwnFieldRules` names the people this role does NOT fully decide\nfor — they carry an exception on their own document. The two HR\nofficers in the seed are exactly that case."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"it answers with levels\", () => pm.expect(d.fieldRules).to.be.an(\"object\"));",
+                  "pm.test(\"and says where they came from\", () => pm.expect(d.columns.mode).to.be.a(\"string\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "The people on this card",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/roles/hr/users?page=1&search=&status=active",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "hr",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "active",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The \"الموظفون\" tab, which had only a count. Paginated at 20 like every\nother list.\n\n`hasOwnFieldRules` on a row means that person carries field exceptions\nof their own, so a change to this role will not fully reach them."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"a page of people\", () => pm.expect(d.items).to.be.an(\"array\"));",
+                  "pm.test(\"with the role on the side\", () => pm.expect(d.meta.role.key).to.eql(\"hr\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Make a new card",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"hr_assistant\",\n  \"name\": \"مساعد موارد بشرية\",\n  \"nameEn\": \"HR assistant\",\n  \"color\": \"#2f6bff\",\n  \"description\": \"يرى الملف الوظيفي بدون الرواتب\",\n  \"permissions\": [\n    \"dashboard:view\",\n    \"employees:view\",\n    \"employees:col:code\",\n    \"employees:col:name\",\n    \"employees:col:phone\",\n    \"reports:attendance:view\"\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/roles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles"
+              ]
+            },
+            "description": "The \"بطاقة جديدة\" button.\n\nThe key is a slug — lowercase letters, digits, - and _ — because it ends\nup inside a permission string and a url. It cannot be one of the seven\nseeded keys, and it never changes afterwards: tokens, approval chains\nand the seed all name roles by key.\n\nA card made here is assignable straight away: `PATCH /users/:id` with\n`{ \"role\": \"<key>\" }` checks the Role collection, not a list frozen at\nboot."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"created\", () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set(\"newRoleKey\", pm.response.json().data.role.key);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete a card",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/roles/{{newRoleKey}}?moveTo=employee",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "roles",
+                "{{newRoleKey}}"
+              ],
+              "query": [
+                {
+                  "key": "moveTo",
+                  "value": "employee"
+                }
+              ]
+            },
+            "description": "Only a card nobody seeded — the seven built-in roles are refused with\n`ROLE_PROTECTED`.\n\nWhile people still hold it the delete is refused with `ROLE_IN_USE`: a\nuser whose role no longer exists has no permissions and no way back in.\n`?moveTo=<key>` moves them and deletes the card in one call; drop the\nparameter to be told the count instead."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"gone\", () => pm.response.to.have.status(200));",
+                  "console.log(\"moved:\", pm.response.json().data.moved);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Give one person a field back",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/{{userId}}/field-rules",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "{{userId}}",
+                "field-rules"
+              ]
+            },
+            "description": "One person's exceptions to what their role allows. Read **on top of** the role's map, so it can give a field back that the role takes away — that is the whole point of an override.\n\nWhat it can never do is climb: the level is capped by what `employees:*` already grants, so no field rule turns a reader into a writer.\n\n**Why `roles:update` and not `employees:update`.** Deciding who may see a salary is managing the rules, not managing an employee. If the two shared a key, anyone who could edit staff could widen their own access.\n\nSend `{}` to clear the exceptions and put the person back on the role. The reply's `effective` block is what they will actually get on their next request — there is no cache and no new token needed.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fieldRules\": {\n    \"salary\": \"read\",\n    \"iqamaNumber\": \"read\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
         }
-      ]
+      ],
+      "description": "The role is a string on the user; the card is what it may do.\n\nTwo grids live on this screen. The first is `permissions` — what a role may **do**, as `module:action`. The second is field rules — which **fields of an employee record** it may see and change. A permission is all-or-nothing over an endpoint; a field rule is the level below it, and it is the only way to let one HR man run files without showing him everybody's pay."
     },
     {
       "name": "18 · Approval chains — سلاسل الاعتماد",
-      "description": "Who signs what, in what order.",
       "item": [
         {
           "name": "All chains",
@@ -4636,7 +5826,7 @@
                 "approval-chains"
               ]
             },
-            "description": "All eleven types with the roles available to build steps from."
+            "description": "All fourteen request types with the roles available to build steps from.\n\nEvery type is listed whether or not anybody has configured a chain for\nit — `configured: false` with empty `steps` is a type nothing signs yet,\nand those are the rows the screen exists to fix. `name` is filled in\nfrom the server’s own labels even when unconfigured, so a row reads\n«إيقاف موظف شركة» rather than `stop_employee`.\n\n`pendingRequests` is how many are waiting on that chain right now, so a\nchain about to be rewired shows what it would disturb."
           },
           "response": []
         },
@@ -4685,7 +5875,7 @@
                 "leave"
               ]
             },
-            "description": "Steps are **frozen onto a request when it is created**, so changing a chain never disturbs anything already in flight — it applies to what is raised next.\n\nTypes: `manual` `correction` `leave` `device` `other` `extra` `safety` `rental` `stop` `appoint` `clearance`.",
+            "description": "Steps are **frozen onto a request when it is created**, so changing a\nchain never disturbs anything already in flight — it applies to what is\nraised next.\n\nTypes: `manual` `correction` `leave` `device` `other` `extra` `safety`\n`rental` `stop` `appoint` `clearance` `payroll` `password`\n`stop_employee`\n\n**`stop` and `stop_employee` are not the same thing.** `stop` takes a\nrental worker off a supplier’s sheet — a commercial matter settled\nwith the supplier. `stop_employee` stands a company employee down,\nwhich touches his pay, his access and his file, and is signed by\ndifferent people. They were given separate chains for that reason, and\nseparate code prefixes (`ST` and `SE`) so two different decisions never\nanswer to one number.\n\nWhat each new chain does once it is fully signed:\n\n| type | on the last signature |\n|---|---|\n| `payroll` | marks the run signed off. It does **not** pay anybody — releasing the money stays on the payroll screen, so a month cannot be paid twice |\n| `password` | resets to the company default and forces a change at next sign-in. The password is never written onto the request, which the whole chain can read |\n| `stop_employee` | suspends him, records `returnDate` if one was given, and writes the reason into his file |",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"الإجازات\",\n  \"steps\": [\n    {\n      \"role\": \"supervisor\",\n      \"label\": \"المراقب\"\n    },\n    {\n      \"role\": \"hr\",\n      \"label\": \"الموارد البشرية\"\n    },\n    {\n      \"role\": \"owner\",\n      \"label\": \"المالك\"\n    }\n  ]\n}",
@@ -4698,11 +5888,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Who signs what, in what order."
     },
     {
       "name": "19 · Settings — الإعدادات",
-      "description": "Company, attendance rules, alerts and payroll rules.",
       "item": [
         {
           "name": "Read",
@@ -4747,10 +5937,10 @@
                 "settings"
               ]
             },
-            "description": "Only `company`, `attendance`, `alerts` and `payroll` are writable, and each is merged rather than replaced.\n\nChanging the payroll rules does not touch a run already calculated — each run froze the rules it used.",
+            "description": "Only `company`, `attendance`, `alerts` and `payroll` are writable, and each is merged rather than replaced.\n\nChanging the payroll rules does not touch a run already calculated — each run froze the rules it used.\n\n`absenceMode` is `day` | `double` | `none` — one day's pay, two, or nothing. `lateMode` is `minute` | `quarter` | `none`. `GET /settings/enums` publishes both lists, so a screen never has to carry them.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"attendance\": {\n    \"lateGraceMinutes\": 15,\n    \"monthlyGraceMinutes\": 60,\n    \"requirePhoto\": false,\n    \"requireDeviceBinding\": true\n  },\n  \"payroll\": {\n    \"absenceMode\": \"single\",\n    \"lateMode\": \"minute\",\n    \"cutoffDay\": 25\n  }\n}",
+              "raw": "{\n  \"attendance\": {\n    \"lateGraceMinutes\": 15,\n    \"monthlyGraceMinutes\": 60,\n    \"requirePhoto\": false,\n    \"requireDeviceBinding\": true\n  },\n  \"payroll\": {\n    \"absenceMode\": \"day\",\n    \"lateMode\": \"minute\",\n    \"cutoffDay\": 25\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -4785,11 +5975,11 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "Company, attendance rules, alerts and payroll rules."
     },
     {
       "name": "20 · Audit — سجل العمليات",
-      "description": "The trail. Written by everything, changed by nothing.",
       "item": [
         {
           "name": "The trail",
@@ -4803,7 +5993,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/audit?entity=User&action=user.update&search=EMP-1042&from=2026-12-01&to=2026-12-31&page=1",
+              "raw": "{{baseUrl}}/audit?page=1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -4842,7 +6032,7 @@
                 }
               ]
             },
-            "description": "Newest first. The list leaves the before/after out because they are large — ask for the one entry to see them.\n\n`search` matches the summary, the entity code or the actor's name, which is how you look for \"what happened to EMP-1042\" without knowing the action names."
+            "description": "Newest first. The list leaves the before/after out because they are large — ask for the one entry to see them.\n\n`search` matches the summary, the entity code or the actor's name, which is how you look for \"what happened to EMP-1042\" without knowing the action names.\n\n> Every filter is left unticked so the trail comes back whole. Tick them to narrow it: `entity` and `action` are exact, `search` matches the code or the summary, `from`/`to` are days.\n\nThe trail is written by the server, not by a client — nothing here creates an entry, and nothing edits or deletes one."
           },
           "response": [],
           "event": [
@@ -4852,7 +6042,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
-                  "if (j.data && j.data.items && j.data.items[0] && j.data.items[0]._id !== undefined) pm.collectionVariables.set('auditId', j.data && j.data.items && j.data.items[0] && j.data.items[0]._id);"
+                  "try { const v = j.data.items[0]._id; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('auditId', v); } catch (e) {}"
                 ]
               }
             }
@@ -4883,7 +6073,191 @@
           },
           "response": []
         }
-      ]
+      ],
+      "description": "The trail. Written by everything, changed by nothing."
+    },
+    {
+      "name": "21 · Uploads — الملفات",
+      "item": [
+        {
+          "name": "Upload a file",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/uploads",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "uploads"
+              ]
+            },
+            "description": "Multipart, field name **`file`**. Any signed-in person may use it.\n\nOptional `folder` field groups them (`documents`, `avatars`, …); anything odd in it is sanitised, so a folder cannot be used to write outside the upload directory.\n\nReturns `{url, key, size, contentType}`. **The url is absolute and built from `PUBLIC_URL`** — if that is not set in production the url comes back pointing at localhost and every attachment is broken. `GET /health` reports whether it is set.\n\n> Pick a file in Postman before sending; there is nothing to send otherwise.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "folder",
+                  "value": "documents",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { const v = j.data.url; if (v !== undefined && v !== null && v !== '') pm.collectionVariables.set('uploadUrl', v); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "description": "Upload once, then send the url wherever a file is wanted — an attachment on a request, a document, a photo. The alternative is posting a base64 data-url inside the body, which also works and is easier from a phone."
+    },
+    {
+      "name": "22 · Home and reports — لوحة التحكم والتقارير",
+      "item": [
+        {
+          "name": "The home screen",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "dashboard"
+              ],
+              "query": [
+                {
+                  "key": "day",
+                  "value": "2026-12-09",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Everything on لوحة التحكم in one call: the KPI row, attendance per\nsite, the workforce split, the week behind, and the documents about\nto run out.\n\n**Why this and not `/attendance/summary`.** The summary aggregates the\nattendance COLLECTION, so a man who has not punched has no row and is\nin none of its counters. Before a day is closed that is most of the\ncompany — on an ordinary morning the tiles read present 0, late 0,\nabsent 0 while the workforce is simply missing.\n\nThis starts from the PEOPLE instead. Everyone who is not suspended\nlands in exactly one bucket and the buckets add up to the workforce:\n\n  onTime + late + earlyOut + absent + leave + off + waiting = expected\n\n`waiting` is the \"لم تبدأ فترتهم\" tile — a night shift that has not\nstarted is not absence, and counting it as such marks the guards\nabsent every single morning.\n\n`due` is `expected` minus the rest days and the people on leave, and\n`rate` is measured against it — a Friday is not 0% attendance.\n\nIn the week array, a day nobody has closed comes back with\n`rate: null` so the chart draws a gap instead of a crash that never\nhappened."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const a = pm.response.json().data.attendance;",
+                  "const buckets = a.onTime + a.late + a.earlyOut + a.absent + a.leave + a.off + a.waiting;",
+                  "pm.test(\"everybody is accounted for\", () => pm.expect(buckets).to.eql(a.expected));",
+                  "console.log(`present ${a.present}/${a.due} (${a.rate}%) · waiting ${a.waiting} · off ${a.off}`);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "The reports catalogue",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports"
+              ]
+            },
+            "description": "The six groups of cards on التقارير, holding only the reports this\naccount may actually pull — the menu and the gate agree.\n\nRunning a report is `GET /reports/{key}` with optional `from`, `to`\nand `projectId`. Every report is its own permission\n(`reports:<key>:view`), granted on the rules screen.\n\nThe full set, with examples of each, is in the **Najm HR — Reports**\ncollection rather than here."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"grouped\", () => pm.expect(d.groups).to.be.an(\"array\"));",
+                  "try { pm.collectionVariables.set(\"reportKey\", d.groups[0].reports[0].key); } catch (e) {}",
+                  "console.log(\"offered\", d.groups.reduce((n, g) => n + g.reports.length, 0), \"of\", d.all.length);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Run one report",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/reports/{{reportKey}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "reports",
+                "{{reportKey}}"
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "2026-11-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Whichever report the catalogue above offered first. The answer is\n`{ columns, rows, count, totals, filters }` with rows of plain\nstrings and numbers — the screen formats them, which is why the same\nanswer can be printed or written to a spreadsheet unchanged.\n\nA key that is not in the catalogue is **404**, not 403: answering 403\nfor a report nobody ever wrote says something untrue."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json().data;",
+                  "pm.test(\"rows match its own columns\", () =>",
+                  "  pm.expect(d.rows.every((r) => r.length === d.columns.length)).to.be.true);",
+                  "console.log(d.key, \"->\", d.count, \"row(s)\");"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "description": "The home screen in one call, and the entry point to التقارير. The reports themselves have a collection of their own: Najm HR — Reports."
     }
   ],
   "variable": [
@@ -4989,6 +6363,45 @@
     },
     {
       "key": "noteId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "coordinatorToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uploadUrl",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "attendanceId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "tempUserId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "newRoleKey",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reportKey",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "ownerId",
+      "value": ""
+    },
+    {
+      "key": "lineId",
       "value": "",
       "type": "string"
     }

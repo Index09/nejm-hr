@@ -30,6 +30,40 @@ const leaveSchema = new Schema(
       index: true,
     },
 
+    /**
+     * The day he ACTUALLY came back, once somebody confirmed it.
+     *
+     * `returnKey` above is the day he was due back — `toKey` plus one,
+     * written when the leave was granted. This is the day he walked in.
+     * They are kept apart because the gap between them is the whole
+     * point: early is days back on his balance, late is absence, and a
+     * single field that quietly overwrote the expectation would leave
+     * nobody able to tell which had happened.
+     *
+     * Null means nobody has confirmed a return yet, which is not the
+     * same as "he never came back".
+     */
+    returnedKey: String,
+    returnedAt: Date,
+    returnedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+
+    /**
+     * Every time this leave was made longer, in order. The leave itself
+     * carries only its current `toKey`; this is how it got there, which
+     * is what gets asked about when the days do not add up.
+     */
+    extensions: [
+      {
+        days: Number,
+        fromKey: String,
+        toKey: String,
+        reason: String,
+        at: { type: Date, default: Date.now },
+        by: { type: Schema.Types.ObjectId, ref: 'User' },
+        _id: false,
+      },
+    ],
+
     request: { type: Schema.Types.ObjectId, ref: 'Request' },
     approvedBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     approvedAt: Date,

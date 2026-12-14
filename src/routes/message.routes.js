@@ -7,6 +7,8 @@ const { MESSAGE_TYPE, MESSAGE_TARGET } = require('../config/constants');
 router.use(authenticate);
 
 router.get('/', permit('messages:view'), controller.list);
+/* BEFORE '/:id', or 'incoming' is read as a message id */
+router.get('/incoming', permit('messages:view'), controller.incoming);
 router.get('/:id', permit('messages:view'), controller.get);
 router.get('/:id/receipts', permit('messages:view'), controller.receipts);
 
@@ -20,6 +22,15 @@ router.post(
     target: { required: true, enum: Object.values(MESSAGE_TARGET) },
   }),
   controller.create
+);
+
+/* the desk writing back into a recipient's conversation — a message is
+   a conversation, not one line each way */
+router.post(
+  '/:id/reply',
+  permit('messages:create'),
+  validate({ reply: { minLength: 1 } }),
+  controller.replyTo
 );
 
 router.delete('/:id', permit('messages:delete'), controller.remove);

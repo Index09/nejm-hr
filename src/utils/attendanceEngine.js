@@ -80,13 +80,25 @@ async function evaluatePunch({
     })
   );
 
-  /* 5. inside the punch window */
+  /*
+   * The free-punch exception, read once and applied to the two gates it
+   * covers. It waives what it waives and nothing else: an inactive account,
+   * a man on leave, a rest day, a double punch and an unbound phone all
+   * still refuse him. A `waived` gate reports as passed with its reason
+   * attached, so the punch screen can say WHY it let him through rather
+   * than showing a tick nobody can account for.
+   */
+  const free = user.freePunch || null;
+
+  /* 5. inside the punch window — unless the clock does not apply to him */
   const inWindow = day ? at >= day.windowOpensAt && at <= day.windowClosesAt : false;
+  const windowWaived = Boolean(day && !inWindow && free?.anytime);
   checks.push(
-    gate('window', inWindow, L('window'), {
-      code: inWindow ? null : PUNCH_BLOCK.OUT_OF_WINDOW,
+    gate('window', inWindow || windowWaived, L('window'), {
+      code: inWindow || windowWaived ? null : PUNCH_BLOCK.OUT_OF_WINDOW,
       opensAt: day?.windowOpensAt || null,
       closesAt: day?.windowClosesAt || null,
+      ...(windowWaived ? { waived: 'freePunch' } : {}),
     })
   );
 
@@ -95,10 +107,22 @@ async function evaluatePunch({
   const nearest = point ? nearestProject(point, assigned) : null;
   const allowedHere = nearest ? projectAllows(nearest.project, user._id) : true;
   const inRange = Boolean(nearest?.inside && allowedHere);
+  /*
+   * `anywhere` waives the site check outright, including the missing-GPS
+   * refusal. Demanding a fix from a man the company has just agreed has no
+   * fixed place of work would hand the exception back with one hand while
+   * granting it with the other. Whatever the phone does send is still
+   * written onto the row below, so the trail is richer than an ordinary
+   * punch, not thinner.
+   */
+  const rangeWaived = Boolean(!inRange && free?.anywhere);
 
   checks.push(
-    gate('range', inRange, L('range'), {
-      code: !point
+    gate('range', inRange || rangeWaived, L('range'), {
+      ...(rangeWaived ? { waived: 'freePunch' } : {}),
+      code: rangeWaived
+        ? null
+        : !point
         ? PUNCH_BLOCK.NO_LOCATION
         : !assigned.length
         ? PUNCH_BLOCK.NO_PROJECT
@@ -157,6 +181,11 @@ async function evaluatePunch({
       }
       : null,
     checks,
+    /* What the gate waived, so the caller can stamp the row rather than
+       work it out again from the user doc that may change tomorrow. */
+    freePunch: windowWaived || rangeWaived
+      ? { anywhere: rangeWaived, anytime: windowWaived }
+      : null,
     dayKey: workKey,
     day,
     shift,

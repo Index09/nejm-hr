@@ -1,4 +1,5 @@
 const Setting = require('../models/Setting');
+const User = require('../models/User');
 const asyncHandler = require('../utils/asyncHandler');
 const { ok } = require('../utils/response');
 const audit = require('../utils/audit');
@@ -13,7 +14,7 @@ exports.get = asyncHandler(async (_req, res) => ok(res, { settings: await Settin
 exports.update = asyncHandler(async (req, res) => {
   const settings = await Setting.current();
 
-  for (const section of ['company', 'attendance', 'alerts', 'payroll']) {
+  for (const section of ['company', 'attendance', 'alerts', 'payroll', 'leave']) {
     if (!req.body[section]) continue;
     Object.entries(req.body[section]).forEach(([key, value]) => {
       if (value !== undefined) settings[section][key] = value;
@@ -30,8 +31,22 @@ exports.update = asyncHandler(async (req, res) => {
  * Every enum both clients need to render labels and dropdowns, in one call,
  * so the lists never drift between the API and the UI.
  */
-exports.enums = asyncHandler(async (req, res) =>
-  ok(res, {
+exports.enums = asyncHandler(async (req, res) => {
+  /*
+   * `payType` is NOT an enum and never was — the field is a plain string
+   * with no list behind it, so a company that pays by شيك or by محفظة
+   * can just say so.
+   *
+   * `payTypes` is therefore not a closed list but what is actually in
+   * use, with the two common ones always present so a fresh database
+   * still offers something. The client should treat it as suggestions
+   * for a free-text box, not as the only answers allowed: any string is
+   * accepted on create and update.
+   */
+  const inUse = await User.distinct('payType', { payType: { $nin: [null, ''] } });
+  const payTypes = [...new Set([...Object.values(c.PAY_TYPE), ...inUse])];
+
+  return ok(res, {
     pageSize: c.PAGE_SIZE,
     lang: req.lang,
     languages: language.SUPPORTED,
@@ -39,7 +54,10 @@ exports.enums = asyncHandler(async (req, res) =>
     permissionModules: c.PERMISSION_MODULES,
     permissionActions: c.PERMISSION_ACTIONS,
     userStatus: c.USER_STATUS,
+    /* kept: the two the system has always known */
     payType: c.PAY_TYPE,
+    /* and every value actually in use — see the note above */
+    payTypes,
     deviceStatus: c.DEVICE_STATUS,
     weekDays: c.WEEK_DAYS,
     shiftType: c.SHIFT_TYPE,
@@ -58,6 +76,8 @@ exports.enums = asyncHandler(async (req, res) =>
     stopReason: c.STOP_REASON,
     movement: c.MOVEMENT,
     requestType: c.REQUEST_TYPE,
+    requestTypeLabels: c.REQUEST_TYPE_LABEL,
+    lateModeLabels: c.LATE_MODE_LABEL,
     requestStatus: c.REQUEST_STATUS,
     stepStatus: c.STEP_STATUS,
     leaveType: c.LEAVE_TYPE,
@@ -80,5 +100,5 @@ exports.enums = asyncHandler(async (req, res) =>
     absenceMode: c.ABSENCE_MODE,
     decisionMode: c.DECISION_MODE,
     payrollDecision: c.PAYROLL_DECISION,
-  })
-);
+  });
+});

@@ -3,6 +3,7 @@ const User = require('../models/User');
 
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { textFilter } = require('../utils/search');
 const { ok, created, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const { nextCode } = require('../utils/code');
@@ -19,10 +20,8 @@ exports.list = asyncHandler(async (req, res) => {
   const filter = {};
   if (req.query.holder) filter.holder = req.query.holder;
   if (req.query.status) filter.status = req.query.status;
-  if (req.query.search) {
-    const rx = new RegExp(String(req.query.search).trim(), 'i');
-    filter.$or = [{ item: rx }, { serial: rx }, { code: rx }, { holderName: rx }];
-  }
+  const search = textFilter(req.query, ['item', 'serial', 'code', 'holderName']);
+  if (search) Object.assign(filter, search);
 
   const result = await paginateQuery(Custody, filter, {
     page,

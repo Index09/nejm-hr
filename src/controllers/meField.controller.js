@@ -3,6 +3,7 @@ const Project = require('../models/Project');
 const Extra = require('../models/Extra');
 const RentalWorker = require('../models/RentalWorker');
 const RentalSheet = require('../models/RentalSheet');
+const { claimedDays, elsewhere } = require('../utils/rentalClaims');
 const SafetyItem = require('../models/SafetyItem');
 const Equipment = require('../models/Equipment');
 
@@ -368,9 +369,25 @@ exports.requestSafety = asyncHandler(async (req, res) => {
  * twice for one day, and the engineer should see that before he submits.
  */
 exports.rentals = asyncHandler(async (req, res) => {
-  const scope = req.query.projectId
-    ? [(await mySite(req.account, req.query.projectId))._id]
-    : myProjectIds(req.account);
+  const picked = req.query.projectId
+    ? (await mySite(req.account, req.query.projectId))._id
+    : null;
+  const scope = picked ? [picked] : myProjectIds(req.account);
+
+  /*
+   * The period he is about to be marked for. With none given it is
+   * today, because that is what the screen opens on.
+   *
+   * This matters: a clash is only a clash inside the period being
+   * marked. Without it every worker who had ever been marked anywhere
+   * came back flagged for ever, and the app locked him out on the
+   * strength of a day months gone.
+   */
+  const asked = [req.query.from || req.query.fromKey || null,
+    req.query.to || req.query.toKey || null];
+  const [fromKey, toKey] = asked[0] && asked[1] && asked[0] > asked[1]
+    ? [asked[1], asked[0]]
+    : [asked[0] || asked[1] || time.dayKey(), asked[1] || asked[0] || time.dayKey()];
 
   const workers = await RentalWorker.find({
     project: { $in: scope },
@@ -380,30 +397,21 @@ exports.rentals = asyncHandler(async (req, res) => {
     .sort({ name: 1 })
     .lean();
 
-  /* anyone already on a live sheet, and where — a rejected sheet claims nobody */
-  const live = await RentalSheet.find({
-    status: { $ne: SHEET_STATUS.REJECTED },
-    'rows.worker': { $in: workers.map((w) => w._id) },
-  })
-    .populate('project', 'name')
-    .select('project rows')
-    .lean();
-
-  const claimed = new Map();
-  for (const sheet of live) {
-    for (const row of sheet.rows || []) {
-      const last = (row.days || []).slice(-1)[0];
-      if (!last) continue;
-      const seen = claimed.get(String(row.worker));
-      if (!seen || last > seen.dupDate) {
-        claimed.set(String(row.worker), { dupDate: last, dupSite: sheet.project?.name || null });
-      }
-    }
-  }
+  const claims = await claimedDays(workers.map((w) => w._id), fromKey, toKey);
 
   return ok(res, {
     items: workers.map((w) => {
-      const dup = claimed.get(String(w._id));
+      /*
+       * «elsewhere» is measured against the site he is being marked on:
+       * the one asked for, or failing that his own. A day already
+       * marked HERE is not a reason to grey him out — it is the same
+       * sheet being looked at again.
+       */
+      const here = picked || w.project?._id;
+      const away = (claims.get(String(w._id)) || [])
+        .filter((c) => String(c.projectId) !== String(here));
+      const dup = away[0] || null;
+
       return {
         id: w._id,
         code: w.code,
@@ -414,19 +422,139 @@ exports.rentals = asyncHandler(async (req, res) => {
         dailyRate: w.dailyRate,
         status: w.status,
         since: w.startKey || null,
-        /* set only when he is already counted elsewhere */
-        dupDate: dup?.dupDate || null,
-        dupSite: dup?.dupSite || null,
+
+        /*
+         * Set ONLY when he is marked at a DIFFERENT site inside this
+         * period. Both are null otherwise, which is the app's signal
+         * that he can be marked normally.
+         */
+        dupDate: dup?.dayKey || null,
+        dupSite: dup?.projectName || null,
+        dupSiteId: dup?.projectId || null,
+        /* every clashing day, for a period longer than one */
+        dupDays: away.map((c) => ({
+          dayKey: c.dayKey, projectId: c.projectId, site: c.projectName, sheet: c.sheetCode,
+        })),
+
+        /*
+         * Whether he can be marked at all, and why not — so the app
+         * does not have to infer it from `status`. A worker whose
+         * appointment has not been signed yet cannot be marked.
+         */
+        canMark: w.status === RENTAL_STATUS.ACTIVE && !dup,
+        blockedBy: w.status !== RENTAL_STATUS.ACTIVE
+          ? 'pending_appointment'
+          : dup ? 'marked_elsewhere' : null,
       };
     }),
+    meta: { from: fromKey, to: toKey, projectId: picked },
   });
 });
 
 /**
+ * POST /me/rentals
+ * body: { projectId, name, job, dailyRate, nationality?, iqama?, phone?,
+ *         supplier?, nameEn?, startKey? }
+ *
+ * The engineer takes a man on at the gate. He starts ACTIVE and the
+ * appointment request goes up in the same call, to be signed after the
+ * fact — the paperwork catches up with the site rather than the site
+ * waiting on the paperwork. He can go on a sheet today, which is the
+ * point: the man is standing there.
+ *
+ * A worker added from the DASHBOARD still starts `pending`, and that is
+ * the one `GET /me/rentals` reports as `blockedBy: 'pending_appointment'`.
+ */
+exports.addRental = asyncHandler(async (req, res) => {
+  const account = req.account;
+  const project = await mySite(account, req.body.projectId);
+
+  const name = String(req.body.name || '').trim();
+  const job = String(req.body.job || '').trim();
+
+  const dailyRate = Number(req.body.dailyRate);
+  if (!Number.isFinite(dailyRate) || dailyRate <= 0) {
+    throw ApiError.badRequest('أدخل الأجر اليومي', 'BAD_RATE');
+  }
+
+  /* The iqama is the one thing that says two men are the same man. */
+  const iqama = req.body.iqama ? String(req.body.iqama).trim() : null;
+  if (iqama) {
+    const twin = await RentalWorker.findOne({ iqama }).populate('project', 'name');
+    if (twin) {
+      const where = twin.project?.name ? ` في ${twin.project.name}` : '';
+      throw ApiError.conflict(
+        `هذه الإقامة مسجلة باسم ${twin.name}${where}`,
+        'WORKER_EXISTS'
+      );
+    }
+  }
+
+  const startKey = req.body.startKey || req.body.date || time.dayKey();
+
+  const worker = await RentalWorker.create({
+    name,
+    job,
+    dailyRate,
+    iqama: iqama || undefined,
+    nameEn: req.body.nameEn || undefined,
+    nationality: req.body.nationality || undefined,
+    phone: req.body.phone || undefined,
+    supplier: req.body.supplier || undefined,
+    code: await nextCode(CODE_PREFIX.RENTAL, 4),
+    project: project._id,
+    status: RENTAL_STATUS.ACTIVE,
+    addedBy: account._id,
+  });
+
+  const request = await approval.createRequest({
+    type: REQUEST_TYPE.APPOINT_WORKER,
+    requester: account,
+    project: project._id,
+    title: strings.t(req.lang, 'requestTitle', 'appoint'),
+    summary: `${name} • ${job} • ${dailyRate} ريال/يوم • ${project.name}`,
+    payload: { workerId: String(worker._id), startKey },
+  });
+
+  worker.appointRequest = request._id;
+  await worker.save();
+
+  audit.log(req, {
+    action: 'rental.create',
+    entity: 'RentalWorker',
+    entityId: worker._id,
+    entityCode: worker.code,
+    summary: `${worker.name} raised for appointment from the phone (${request.code})`,
+  });
+
+  return created(
+    res,
+    {
+      code: request.code,
+      worker: {
+        id: worker._id,
+        code: worker.code,
+        name: worker.name,
+        job: worker.job,
+        dailyRate: worker.dailyRate,
+        status: worker.status,
+        since: startKey,
+        projectId: project._id,
+        site: project.name,
+      },
+      request,
+    },
+    'أُرسل طلب التعيين للاعتماد'
+  );
+});
+
+/**
  * POST /me/rentals/attendance
- * body: { projectId, from, to, workers: [id] }
- * The phone marks a man present for the whole range — that is how the sheet
- * is filled in on site. Days outside the range are impossible by construction.
+ * body: { projectId, from, to, workers: [id], note? }
+ *
+ * The engineer marks his rental men for a period and sends it up. The
+ * sheet is created at `pending` with the rate frozen onto each row, so a
+ * later rate change cannot rewrite what was agreed on the day.
  */
 exports.rentalAttendance = asyncHandler(async (req, res) => {
   const account = req.account;
@@ -441,17 +569,88 @@ exports.rentalAttendance = asyncHandler(async (req, res) => {
 
   const project = await mySite(account, req.body.projectId);
 
-  const workers = await RentalWorker.find({
-    _id: { $in: wanted },
-    project: project._id,
-    status: RENTAL_STATUS.ACTIVE,
-  }).select('name dailyRate');
-  if (workers.length !== wanted.length) {
-    throw ApiError.badRequest('أحد العمال غير نشط أو ليس على هذا الموقع', 'BAD_WORKERS');
+  /*
+   * Which of the asked-for workers can actually be marked, and for those
+   * who cannot, why — one reason each instead of a single lumped
+   * «غير نشط أو ليس على هذا الموقع», which told the man on site nothing
+   * he could act on.
+   */
+  const found = await RentalWorker.find({ _id: { $in: wanted } })
+    .select('name code status project dailyRate');
+  const byId = new Map(found.map((w) => [String(w._id), w]));
+
+  const refused = [];
+  const workers = [];
+  for (const id of wanted) {
+    const w = byId.get(String(id));
+    if (!w) { refused.push({ workerId: id, reason: 'missing' }); continue; }
+    if (String(w.project) !== String(project._id)) {
+      refused.push({ workerId: id, code: w.code, name: w.name, reason: 'other_site' });
+      continue;
+    }
+    if (w.status === RENTAL_STATUS.PENDING) {
+      refused.push({ workerId: id, code: w.code, name: w.name, reason: 'pending_appointment' });
+      continue;
+    }
+    if (w.status !== RENTAL_STATUS.ACTIVE) {
+      refused.push({ workerId: id, code: w.code, name: w.name, reason: String(w.status) });
+      continue;
+    }
+    workers.push(w);
+  }
+
+  if (refused.length) {
+    const pending = refused.filter((r) => r.reason === 'pending_appointment');
+    throw ApiError.badRequest(
+      pending.length
+        ? `${pending.map((r) => r.name).join('، ')}: لم يُعتمد التعيين بعد`
+        : 'أحد العمال غير نشط أو ليس على هذا الموقع',
+      pending.length === refused.length ? 'APPOINTMENT_PENDING' : 'BAD_WORKERS',
+      refused.map((r) => ({ field: r.code || String(r.workerId), message: r.reason }))
+    );
   }
 
   const days = [];
   for (let key = fromKey; key <= toKey; key = time.addDays(key, 1)) days.push(key);
+
+  /*
+   * A day already marked for this man is a day about to be paid for
+   * twice. The phone was being asked to prevent this, which it cannot:
+   * two foremen on two phones never see each other's unsent sheets. The
+   * database is the only place the question can be settled, so it is
+   * settled here.
+   */
+  const claims = await claimedDays(workers.map((w) => w._id), fromKey, toKey);
+  if (claims.size) {
+    const clashes = [];
+    for (const w of workers) {
+      for (const c of claims.get(String(w._id)) || []) {
+        clashes.push({
+          workerId: w._id,
+          code: w.code,
+          name: w.name,
+          dayKey: c.dayKey,
+          projectId: c.projectId,
+          site: c.projectName,
+          sheet: c.sheetCode,
+          sheetStatus: c.status,
+          /* the distinction the app asked for: the same site is one
+             sheet entered twice; another site is two sites claiming
+             one man for one day */
+          sameSite: String(c.projectId) === String(project._id),
+        });
+      }
+    }
+    const away = clashes.filter((c) => !c.sameSite);
+    const first = away[0] || clashes[0];
+    throw ApiError.conflict(
+      away.length
+        ? `${first.name} محضّر يوم ${first.dayKey} في ${first.site}`
+        : `${first.name} محضّر بالفعل يوم ${first.dayKey} على هذا الموقع`,
+      away.length ? 'MARKED_ELSEWHERE' : 'ALREADY_MARKED',
+      clashes
+    );
+  }
 
   const sheet = await RentalSheet.create({
     code: await nextCode(CODE_PREFIX.SHEET, 4),
@@ -555,6 +754,10 @@ exports.equipment = asyncHandler(async (req, res) => {
         projectId: e.project?._id || null,
         site: e.project?.name || null,
         from: open?.fromKey || null,
+        /* the hour it arrived, when somebody recorded one — the screen can
+           show "منذ 07:30" instead of only the day it has always shown */
+        fromAt: open?.fromAt || null,
+        fromTime: open?.fromAt ? time.minutesToHHmm(time.minutesOfDay(open.fromAt)) : null,
         dailyRate: e.dailyRate,
         down: e.status === EQUIPMENT_STATUS.MAINTENANCE,
       };
@@ -595,10 +798,20 @@ exports.equipmentRelease = asyncHandler(async (req, res) => {
   if (!open) throw ApiError.conflict('هذه المعدة ليست على أي موقع', 'NOT_ASSIGNED');
   await mySite(req.account, open.project);
 
-  const toKey = req.body.toKey || req.body.date || time.dayKey();
+  const { key: toKey, at: toAt } = time.stampFrom({
+    at: req.body.toAt,
+    day: req.body.toKey || req.body.date || req.body.to,
+    hhmm: req.body.toTime || req.body.time,
+  });
   if (toKey < open.fromKey) throw ApiError.badRequest('تاريخ الفك قبل تاريخ التحميل', 'BAD_RANGE');
+  /* released the same day it arrived is normal — released the same day at an
+     earlier hour is somebody typing the wrong box */
+  if (toAt && open.fromAt && toAt < open.fromAt) {
+    throw ApiError.badRequest('ساعة الفك قبل ساعة التحميل', 'BAD_RANGE');
+  }
 
   open.toKey = toKey;
+  if (toAt) open.toAt = toAt;
   item.project = undefined;
   item.status = EQUIPMENT_STATUS.FREE;
   await item.save();
@@ -612,7 +825,18 @@ exports.equipmentRelease = asyncHandler(async (req, res) => {
     summary: `${item.name} released from ${open.projectName} after ${days} day(s) by ${req.user.name}`,
   });
 
-  return ok(res, { id: item._id, days }, 'تم فك المعدة من الموقع');
+  /* `days` is what it is billed — the keys, inclusive of both ends. `hours`
+     is only there when both instants were recorded, and it is information,
+     not an invoice: a machine on site for two hours is still a day's rate. */
+  const hours = toAt && open.fromAt
+    ? Math.round(((toAt - open.fromAt) / 3600000) * 10) / 10
+    : null;
+
+  return ok(
+    res,
+    { id: item._id, days, hours, fromAt: open.fromAt || null, toAt: toAt || null },
+    'تم فك المعدة من الموقع'
+  );
 });
 
 /** POST /me/equipment/assign — body: { projectId, from, ids: [id] } */
@@ -621,7 +845,15 @@ exports.equipmentAssign = asyncHandler(async (req, res) => {
   if (!ids.length) throw ApiError.badRequest('اختر معدة واحدة على الأقل', 'NO_EQUIPMENT');
 
   const project = await mySite(req.account, req.body.projectId);
-  const fromKey = req.body.from || req.body.fromKey || time.dayKey();
+
+  /* When it arrived. The phone may send a full instant (`fromAt`), a day and
+     a time off two pickers (`from` + `fromTime`), or neither — in which case
+     it is being entered as the lorry is unloading, and that is now. */
+  const { key: fromKey, at: fromAt } = time.stampFrom({
+    at: req.body.fromAt,
+    day: req.body.from || req.body.fromKey,
+    hhmm: req.body.fromTime || req.body.time,
+  });
 
   const items = await Equipment.find({ _id: { $in: ids } });
   if (items.length !== ids.length) throw ApiError.badRequest('إحدى المعدات غير موجودة', 'EQUIPMENT_NOT_FOUND');
@@ -638,13 +870,23 @@ exports.equipmentAssign = asyncHandler(async (req, res) => {
       skipped.push({ id: item._id, name: item.name, reason: 'ALREADY_THERE' });
       continue;
     }
-    // leaving one site closes that stay on the day it leaves
-    if (open) open.toKey = fromKey;
+    /* leaving one site closes that stay at the moment it leaves — the same
+       moment it arrives at the next one, so the log has no gap and no
+       overlap to argue about */
+    if (open) {
+      if (fromAt && open.fromAt && fromAt < open.fromAt) {
+        skipped.push({ id: item._id, name: item.name, reason: 'BEFORE_ARRIVAL' });
+        continue;
+      }
+      open.toKey = fromKey;
+      if (fromAt) open.toAt = fromAt;
+    }
 
     item.assignments.push({
       project: project._id,
       projectName: project.name,
       fromKey,
+      ...(fromAt ? { fromAt } : {}),
       dailyRate: item.dailyRate,
       by: req.user.id,
     });
@@ -657,8 +899,13 @@ exports.equipmentAssign = asyncHandler(async (req, res) => {
   audit.log(req, {
     action: 'equipment.assign',
     entity: 'Equipment',
-    summary: `${moved.length} machine(s) sent to ${project.name} from ${fromKey} by ${req.user.name}`,
+    summary: `${moved.length} machine(s) sent to ${project.name} from ${fromKey}`
+      + `${fromAt ? ` ${time.minutesToHHmm(time.minutesOfDay(fromAt))}` : ''} by ${req.user.name}`,
   });
 
-  return created(res, { moved, skipped }, `تم تحميل ${moved.length} معدة على ${project.name}`);
+  return created(
+    res,
+    { moved, skipped, fromKey, fromAt: fromAt || null },
+    `تم تحميل ${moved.length} معدة على ${project.name}`
+  );
 });

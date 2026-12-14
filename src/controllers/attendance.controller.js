@@ -3,6 +3,7 @@ const User = require('../models/User');
 const Project = require('../models/Project');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { term, rx } = require('../utils/search');
 const { ok, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const engine = require('../utils/attendanceEngine');
@@ -23,7 +24,17 @@ const POPULATE = [
 function buildFilter(query) {
   const filter = {};
 
-  if (query.day) filter.dayKey = query.day;
+  /**
+   * `dayKey` and `userId` are what every other route in this API calls these,
+   * and what the clients send. This one only read `day` and `user`, so a
+   * perfectly reasonable `?dayKey=2026-12-01` was ignored and the list
+   * quietly answered for TODAY instead — a wrong answer with a 200 on it,
+   * which nobody can see is wrong. Both spellings are read now.
+   */
+  const day = query.dayKey || query.day;
+  const user = query.userId || query.user;
+
+  if (day) filter.dayKey = day;
   else if (query.from || query.to) {
     filter.dayKey = {};
     if (query.from) filter.dayKey.$gte = query.from;
@@ -31,7 +42,7 @@ function buildFilter(query) {
   }
 
   if (query.project) filter.project = query.project;
-  if (query.user) filter.user = query.user;
+  if (user) filter.user = user;
   if (query.status) filter.status = { $in: String(query.status).split(',') };
   if (query.source) filter.source = { $in: String(query.source).split(',') };
   if (query.late === 'true') filter.lateMinutes = { $gt: 0 };
@@ -45,10 +56,28 @@ function buildFilter(query) {
  * The main attendance table: ?day=YYYY-MM-DD or ?from=&to=, plus project,
  * user, status and source filters. Always 20 rows per page.
  */
+/* Anything that narrows the list to something other than a single day. */
+const NARROWING = ['userId', 'user', 'source', 'status', 'project', 'late', 'open'];
+
 exports.list = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
   const filter = buildFilter(req.query);
-  if (!filter.dayKey) filter.dayKey = time.dayKey();
+
+  /*
+   * Today, but ONLY when nothing else was asked for.
+   *
+   * `/attendance` with no query is the board, and the board means today.
+   * `?source=correction` is a different question — every correction,
+   * whenever it was made — and quietly pinning it to today answered a
+   * question nobody asked: eight corrections spread over six days came
+   * back as the one made this morning, with a 200 on it. The same held
+   * for `?userId=`, where the man's history collapsed to a single row.
+   *
+   * So the default applies only to a query that narrows nothing. Ask for
+   * a day and you get that day; ask for a kind and you get all of them.
+   */
+  const narrowed = NARROWING.some((k) => req.query[k] !== undefined && req.query[k] !== '');
+  if (!filter.dayKey && !narrowed) filter.dayKey = time.dayKey();
 
   const result = await paginateQuery(Attendance, filter, {
     page,
@@ -56,7 +85,44 @@ exports.list = asyncHandler(async (req, res) => {
     populate: POPULATE,
   });
 
-  return paginated(res, result, 'OK', { day: req.query.day || null });
+  /*
+   * A corrected row without the correction on it is half an answer: the
+   * screen that lists them is there to review WHAT was changed and by
+   * whom, and would otherwise have to fetch each row again one at a
+   * time. Only the latest is carried — the rest are on GET /attendance/:id.
+   */
+  result.items = result.items.map((row) => {
+    const all = row.corrections || [];
+    const last = all[all.length - 1] || null;
+    return {
+      ...row,
+      corrections: undefined,
+      correctionCount: all.length,
+      correction: last && {
+        at: last.at,
+        by: last.by,
+        byName: last.byName || null,
+        reason: last.reason || null,
+        note: last.note || null,
+        before: last.before || null,
+        after: last.after || null,
+        request: last.request || null,
+      },
+    };
+  });
+
+  const applied = typeof filter.dayKey === 'string' ? filter.dayKey : null;
+  return paginated(res, result, 'OK', {
+    /* what the list is actually showing, so a default can never pass for
+       a choice the caller made */
+    day: applied,
+    dayKey: applied,
+    from: filter.dayKey?.$gte || null,
+    to: filter.dayKey?.$lte || null,
+    scope: applied ? 'day' : (filter.dayKey ? 'range' : 'all'),
+    source: req.query.source ? String(req.query.source).split(',') : null,
+    corrected: result.items.filter((r) => r.correctionCount > 0).length,
+  });
 });
 
 /**
@@ -104,7 +170,9 @@ exports.summary = asyncHandler(async (req, res) => {
  */
 exports.board = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
-  const day = req.query.day || time.dayKey();
+  /* `dayKey` as well as `day`: the dashboard has been sending `dayKey` and
+     silently getting today back, because only `day` was ever read. */
+  const day = req.query.day || req.query.dayKey || time.dayKey();
 
   const userFilter = { status: { $ne: USER_STATUS.SUSPENDED } };
   if (req.query.project) userFilter.projects = req.query.project;
@@ -113,6 +181,7 @@ exports.board = asyncHandler(async (req, res) => {
     User.find(userFilter)
       .select('code name nameEn jobTitle avatar projects shift status')
       .populate('shift', 'name days graceMinutes punchWindowHours type')
+      .populate('projects', 'name')
       .sort({ name: 1 })
       .lean(),
     Attendance.find({ dayKey: day, ...(req.query.project ? { project: req.query.project } : {}) })
@@ -125,6 +194,25 @@ exports.board = asyncHandler(async (req, res) => {
   const rows = users.map((user) => {
     const record = byUser[String(user._id)];
     const dayDef = user.shift ? time.shiftForDay(user.shift, day) : null;
+
+    /*
+     * Which site this man belongs to on this row.
+     *
+     * It used to be read off the attendance record alone, which meant the
+     * column was blank for everybody who had not punched yet — exactly the
+     * people a supervisor opens this board to chase. Where he PUNCHED is
+     * the better answer when there is one, because a man can be sent to
+     * another site for the day; where he is ASSIGNED is the answer the
+     * rest of the time, and `projectSource` says which of the two you are
+     * looking at so "expected at" is never drawn as "was at".
+     *
+     * A man on several sites with no punch yet shows the first; `projects`
+     * carries the rest rather than the row quietly picking a winner.
+     */
+    const assigned = Array.isArray(user.projects) ? user.projects.filter(Boolean) : [];
+    const punched = record?.project || null;
+    const site = punched || assigned[0] || null;
+
     return {
       user: {
         id: user._id,
@@ -135,7 +223,11 @@ exports.board = asyncHandler(async (req, res) => {
         avatar: user.avatar?.url || null,
       },
       shift: dayDef ? { name: user.shift.name, start: dayDef.start, end: dayDef.end } : null,
-      project: record?.project?.name || null,
+      /* still the plain name, so nothing reading this column has to change */
+      project: site?.name || null,
+      projectId: site?._id || null,
+      projectSource: site ? (punched ? 'punch' : 'assigned') : null,
+      projects: assigned.map((p) => ({ id: p._id, name: p.name })),
       checkIn: record?.checkIn?.at || null,
       checkOut: record?.checkOut?.at || null,
       status: record?.status || (dayDef ? ATTENDANCE_STATUS.WAITING : ATTENDANCE_STATUS.OFF),
@@ -146,9 +238,39 @@ exports.board = asyncHandler(async (req, res) => {
     };
   });
 
-  const filtered = req.query.status
+  const byStatus = req.query.status
     ? rows.filter((r) => String(req.query.status).split(',').includes(r.status))
     : rows;
+
+  /*
+   * Search every column the board draws.
+   *
+   * It runs over the built rows rather than the database because the row
+   * is where the columns exist: `project` can come from the man's file
+   * OR from his punch, and `status` is computed for everybody who has no
+   * record at all. A Mongo query cannot see either, so a search pushed
+   * down to the collection would quietly miss the men it matters for.
+   *
+   * The whole non-suspended staff is already in memory by this point, so
+   * this costs a pass over an array that was built regardless.
+   *
+   * Times are matched as the board prints them — searching `07:` finds
+   * the seven-o'clock arrivals — and the minute counts as plain numbers.
+   */
+  const text = term(req.query);
+  const matcher = text ? rx(text) : null;
+  const filtered = text
+    ? byStatus.filter((r) => {
+      const hhmm = (at) => (at ? time.minutesToHHmm(time.minutesOfDay(new Date(at))) : '');
+      return [
+        r.user.code, r.user.name, r.user.nameEn, r.user.jobTitle,
+        r.project, r.shift?.name, r.status, r.source,
+        hhmm(r.checkIn), hhmm(r.checkOut),
+        String(r.lateMinutes), String(r.workedMinutes),
+        ...r.projects.map((p) => p.name),
+      ].some((field) => field && matcher.test(String(field)));
+    })
+    : byStatus;
 
   const limit = 20;
   const start = (page - 1) * limit;
@@ -156,7 +278,7 @@ exports.board = asyncHandler(async (req, res) => {
     res,
     { items: filtered.slice(start, start + limit), total: filtered.length, page, limit },
     'OK',
-    { day }
+    { day, search: text || null, matched: filtered.length, staff: rows.length }
   );
 });
 

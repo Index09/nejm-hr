@@ -1,6 +1,6 @@
 const ApiError = require('../utils/ApiError');
 const token = require('../utils/token');
-const { roleCan } = require('../utils/permissions');
+const { roleCan, roleCanReport } = require('../utils/permissions');
 const { USER_STATUS } = require('../config/constants');
 const User = require('../models/User');
 
@@ -59,6 +59,35 @@ function permit(...required) {
 }
 
 /**
+ * Report gate. A report is DATA, and a url anyone can type is not a
+ * permission — hiding the menu item on the web page protects nothing.
+ *
+ *   router.get('/amount', authenticate, permitReport('amount'), controller.amount)
+ *
+ * The report name is taken from the route when it is given, or from
+ * `:report` in the path when it is not, so one line covers a whole family of
+ * report routes mounted under a single handler.
+ */
+function permitReport(name) {
+  return async (req, _res, next) => {
+    if (!req.user) return next(ApiError.unauthorized());
+    const report = name || req.params.report;
+    if (!report) {
+      return next(ApiError.badRequest('Which report?', 'NO_REPORT'));
+    }
+    try {
+      if (await roleCanReport(req.user.role, report)) return next();
+      return next(ApiError.forbidden(
+        `This account is not allowed to pull the ${report} report`,
+        'REPORT_DENIED'
+      ));
+    } catch (err) {
+      return next(err);
+    }
+  };
+}
+
+/**
  * Loads the full user document onto `req.account` and rejects suspended
  * accounts. Used by the /me endpoints.
  */
@@ -76,4 +105,4 @@ async function loadUser(req, _res, next) {
   }
 }
 
-module.exports = { authenticate, permit, loadUser };
+module.exports = { authenticate, permit, permitReport, loadUser };

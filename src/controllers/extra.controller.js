@@ -16,6 +16,7 @@ const {
   EXTRA_PAY,
   SHEET_STATUS,
   LEDGER_KIND,
+  LEDGER_SOURCE,
   REQUEST_TYPE,
 } = require('../config/constants');
 
@@ -217,6 +218,7 @@ exports.payRow = asyncHandler(async (req, res) => {
             description: `إضافي ${extra.dayKey} (${extra.code})`,
             amount: row.amount,
             kind: LEDGER_KIND.CREDIT,
+            source: LEDGER_SOURCE.EXTRA,
             by: req.user.id,
           },
         },
