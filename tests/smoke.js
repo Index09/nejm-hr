@@ -5432,6 +5432,70 @@ async function main() {
   }
 
 
+  /* ============ A REPEATED EMAIL OR CODE IS ALLOWED ============
+   *
+   * Both used to be unique, in the schema AND as an index in the database.
+   * The account number stays unique because it is what people sign in with;
+   * these two do not, and the code is typed in by hand on both forms.
+   * ============================================================== */
+  {
+    section('email and employee code may repeat');
+
+    const mk = (n) => ({
+      name: `مكرر ${n}`, accountNumber: `DUP${n}${Date.now() % 100000}`,
+      email: 'shared@najm.sa', role: 'employee',
+    });
+
+    const first = await call('POST', '/users', { token: tokens.hr, body: { ...mk(1), code: 'EMP-DUP' } });
+    check('a man can be created with a code typed in by hand',
+      first.status === 201 && first.json.data?.user?.code === 'EMP-DUP',
+      `${first.status} ${JSON.stringify(first.json.data?.user?.code)}`);
+
+    const second = await call('POST', '/users', { token: tokens.hr, body: { ...mk(2), code: 'EMP-DUP' } });
+    check('a second man may carry the same code',
+      second.status === 201 && second.json.data?.user?.code === 'EMP-DUP',
+      `${second.status} ${second.json.code || ''}`);
+    check('and the same email, without being refused',
+      second.json.data?.user?.email === 'shared@najm.sa', second.json.code || '');
+
+    /* the account number is the one that still has to be unique */
+    const clash = await call('POST', '/users', {
+      token: tokens.hr, body: { ...mk(3), accountNumber: first.json.data.user.accountNumber },
+    });
+    check('but a repeated account number is still refused — it is the login id',
+      clash.status === 409 && clash.json.code === 'USER_EXISTS', `${clash.status} ${clash.json.code}`);
+
+    /* ---- editing the code ---- */
+    const edited = await call('PATCH', `/users/${second.json.data.user.id || second.json.data.user._id}`, {
+      token: tokens.hr, body: { code: 'EMP-CHANGED' },
+    });
+    check('the code can be changed on edit',
+      edited.status === 200 && edited.json.data?.user?.code === 'EMP-CHANGED',
+      `${edited.status} ${JSON.stringify(edited.json.data?.user?.code)}`);
+
+    const backAgain = await call('PATCH', `/users/${second.json.data.user.id || second.json.data.user._id}`, {
+      token: tokens.hr, body: { code: 'EMP-DUP' },
+    });
+    check('and changed to one somebody else already has',
+      backAgain.status === 200 && backAgain.json.data?.user?.code === 'EMP-DUP',
+      `${backAgain.status} ${backAgain.json.code || ''}`);
+
+    /* ---- the database must agree, not just the controller ---- */
+    const User = req('src/models/User');
+    const live = await User.collection.indexes();
+    const uniq = live.filter((x) => x.unique).map((x) => x.name);
+    check('the unique index on code is gone from the database too',
+      !uniq.includes('code_1'), uniq.join(','));
+    check('and the one on email', !uniq.includes('email_1'), uniq.join(','));
+    check('while accountNumber keeps its own', uniq.includes('accountNumber_1'), uniq.join(','));
+    check('two rows really do share the code',
+      (await User.countDocuments({ code: 'EMP-DUP' })) === 2,
+      String(await User.countDocuments({ code: 'EMP-DUP' })));
+
+    await User.deleteMany({ email: 'shared@najm.sa' });
+  }
+
+
   /* ---- 404 envelope ---- */
   const missing = await call('GET', '/nope', { token: tokens.owner });
   check('unknown route returns the standard failure envelope',

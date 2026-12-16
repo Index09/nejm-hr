@@ -136,19 +136,11 @@ exports.create = asyncHandler(async (req, res) => {
   const levels = await fieldRules.levelsFor(req.user);
   fieldRules.assertWritable(body, levels, { ignore: ['password', 'fieldRules'] });
 
-  const clash = await User.findOne({
-    $or: [
-      { accountNumber: body.accountNumber },
-      ...(body.email ? [{ email: String(body.email).toLowerCase() }] : []),
-    ],
-  });
-  if (clash) {
-    throw ApiError.conflict(
-      clash.accountNumber === body.accountNumber
-        ? 'This account number is already used'
-        : 'This email is already used',
-      'USER_EXISTS'
-    );
+  /* Only the account number. It is what people sign in with, so it has to
+     be one of a kind; the email and the code do not, and a repeat of
+     either is accepted without comment. */
+  if (await User.findOne({ accountNumber: body.accountNumber })) {
+    throw ApiError.conflict('This account number is already used', 'USER_EXISTS');
   }
 
   if (body.projects?.length) {
@@ -210,6 +202,8 @@ exports.update = asyncHandler(async (req, res) => {
     'name', 'nameEn', 'email', 'phone', 'jobTitle', 'department', 'nationality',
     'iqamaNumber', 'nationalId', 'hasPassport', 'salary', 'payType', 'hireDate',
     'endDate', 'returnDate', 'directManager', 'projects', 'shift', 'accountNumber',
+    /* the employee code is typed in by hand, here and on the create form */
+    'code',
     /* his own leave allowance, when his contract differs from the company's */
     'leaveEntitlement', 'leaveCarryOver',
   ];

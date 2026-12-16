@@ -19,7 +19,9 @@ const {
  */
 const userSchema = new Schema(
   {
-    code: { type: String, unique: true, index: true },            // EMP-1107
+    /* EMP-1107. Indexed so lookups stay fast, deliberately NOT unique:
+       the code is typed in by hand here and the same one may be reused. */
+    code: { type: String, index: true },
     name: { type: String, required: true, trim: true },           // Arabic name
     nameEn: { type: String, trim: true },
 
@@ -28,7 +30,10 @@ const userSchema = new Schema(
       type: String,
       trim: true,
       lowercase: true,
-      index: { unique: true, sparse: true },
+      /* not unique — two people may share an address (a shared family
+         inbox, a site office one). accountNumber is the login id that
+         still has to be one of a kind. */
+      index: true,
     },
     phone: { type: String, trim: true },
     password: { type: String, required: true, select: false, minlength: 6 },
