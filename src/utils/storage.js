@@ -107,6 +107,41 @@ async function saveImage(value, folder = 'uploads') {
 }
 
 /**
+ * The URL to serve a stored photo from, worked out NOW rather than taken
+ * from the row.
+ *
+ * `url` is written once, at upload time, out of PUBLIC_URL — so a selfie
+ * taken while the server still thought it was http://localhost:7000 keeps
+ * saying that forever, and no browser anywhere else can load it. Every
+ * punch photo taken before the domain was set is in that state. The key
+ * never goes stale, so wherever there is one we rebuild the URL against
+ * today's PUBLIC_URL, and the old rows come back to life on their own.
+ *
+ * Bunny is left alone: its URLs sit on a CDN host of its own, which is
+ * what the endsWith test below is there to spot.
+ */
+function photoUrl(photo) {
+  if (!photo) return null;
+  if (typeof photo === 'string') return photo.trim() || null;
+
+  const stored = photo.url || null;
+  if (photo.key) {
+    const here = `${env.publicUrl}/uploads/${photo.key}`;
+    /* no url yet, or one of ours that is merely out of date */
+    if (!stored || stored.endsWith(`/uploads/${photo.key}`)) return here;
+  }
+  return stored;
+}
+
+/** `{ key, url, name }` with a URL that works today, or null. */
+function presentPhoto(photo) {
+  const url = photoUrl(photo);
+  if (!url) return null;
+  return { key: photo?.key || null, url, name: photo?.name || null };
+}
+
+
+/**
  * The same for the list the app sends as `attachments`.
  * One bad entry fails the whole call rather than being dropped quietly: a
  * medical report that vanished is worse than a request that was refused.
@@ -166,6 +201,8 @@ async function collectAttachments(body = {}, folder = 'uploads') {
 
 module.exports = {
   saveImage,
+  photoUrl,
+  presentPhoto,
   saveImages,
   saveUpload,
   collectAttachments,

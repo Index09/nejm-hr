@@ -7,6 +7,7 @@ const { term, rx } = require('../utils/search');
 const { ok, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const engine = require('../utils/attendanceEngine');
+const storage = require('../utils/storage');
 const time = require('../utils/time');
 const audit = require('../utils/audit');
 const {
@@ -91,8 +92,9 @@ exports.list = asyncHandler(async (req, res) => {
    * whom, and would otherwise have to fetch each row again one at a
    * time. Only the latest is carried — the rest are on GET /attendance/:id.
    */
-  result.items = result.items.map((row) => {
-    const all = row.corrections || [];
+  result.items = result.items.map((raw) => {
+    const row = engine.present(raw);
+    const all = raw.corrections || [];
     const last = all[all.length - 1] || null;
     return {
       ...row,
@@ -229,6 +231,9 @@ exports.board = asyncHandler(async (req, res) => {
       projectSource: site ? (punched ? 'punch' : 'assigned') : null,
       projects: assigned.map((p) => ({ id: p._id, name: p.name })),
       checkIn: record?.checkIn?.at || null,
+      checkInPhoto: storage.photoUrl(record?.checkIn?.photo),
+      checkOutPhoto: storage.photoUrl(record?.checkOut?.photo),
+      hasPhoto: Boolean(record?.checkIn?.photo || record?.checkOut?.photo),
       checkOut: record?.checkOut?.at || null,
       status: record?.status || (dayDef ? ATTENDANCE_STATUS.WAITING : ATTENDANCE_STATUS.OFF),
       source: record?.source || null,
@@ -289,7 +294,7 @@ exports.get = asyncHandler(async (req, res) => {
     .populate('corrections.by', 'code name')
     .populate('request', 'code type status');
   if (!record) throw ApiError.notFound('Attendance record not found', 'ATTENDANCE_NOT_FOUND');
-  return ok(res, { attendance: record });
+  return ok(res, { attendance: engine.present(record) });
 });
 
 /** GET /attendance/user/:userId — one employee's record, paginated by day. */
@@ -317,6 +322,8 @@ exports.byUser = asyncHandler(async (req, res) => {
       },
     },
   ]);
+
+  result.items = engine.presentMany(result.items);
 
   return paginated(res, result, 'OK', { stats: stats[0] || null });
 });
@@ -377,7 +384,7 @@ exports.manualEntry = asyncHandler(async (req, res) => {
     after: { dayKey, movement, reason },
   });
 
-  return ok(res, { written: written.length, records: written }, 'Attendance recorded');
+  return ok(res, { written: written.length, records: engine.presentMany(written) }, 'Attendance recorded');
 });
 
 /**
@@ -450,7 +457,7 @@ exports.correct = asyncHandler(async (req, res) => {
     after: record.corrections.at(-1).after,
   });
 
-  return ok(res, { attendance: record }, 'Punch corrected');
+  return ok(res, { attendance: engine.present(record) }, 'Punch corrected');
 });
 
 /**

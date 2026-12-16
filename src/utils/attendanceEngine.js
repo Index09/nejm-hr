@@ -1,4 +1,5 @@
 const Attendance = require('../models/Attendance');
+const storage = require('./storage');
 const Leave = require('../models/Leave');
 const {
   ATTENDANCE_STATUS,
@@ -265,4 +266,40 @@ async function ensureRecord({ user, dayKey, day, shift, project }) {
   return record;
 }
 
-module.exports = { evaluatePunch, recalculate, ensureRecord };
+
+/**
+ * An attendance row on its way out to a client.
+ *
+ * Two jobs. It refreshes the photo URLs — the stored ones go stale, see
+ * storage.photoUrl — and it lifts them to the top of the row as
+ * `checkInPhoto` and `checkOutPhoto`.
+ *
+ * The lift is not decoration. The photo was already in the response all
+ * along, buried at `checkIn.photo.url`: three levels down, and null on
+ * most rows because most punches carry no selfie. A dashboard reading
+ * that could not tell a man who sent a photo from a man who did not, so
+ * it showed nothing for either. `hasPhoto` answers that outright.
+ *
+ * Takes a lean object or a document, and never mutates what it is given.
+ */
+function present(row) {
+  if (!row) return row;
+  const r = row.toObject ? row.toObject() : row;
+
+  const inPhoto = storage.presentPhoto(r.checkIn?.photo);
+  const outPhoto = storage.presentPhoto(r.checkOut?.photo);
+
+  return {
+    ...r,
+    checkIn: r.checkIn ? { ...r.checkIn, photo: inPhoto } : r.checkIn,
+    checkOut: r.checkOut ? { ...r.checkOut, photo: outPhoto } : r.checkOut,
+    checkInPhoto: inPhoto?.url || null,
+    checkOutPhoto: outPhoto?.url || null,
+    hasPhoto: Boolean(inPhoto || outPhoto),
+  };
+}
+
+/** The same, for a list. */
+const presentMany = (rows) => (Array.isArray(rows) ? rows.map(present) : rows);
+
+module.exports = { evaluatePunch, recalculate, ensureRecord, present, presentMany };

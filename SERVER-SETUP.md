@@ -49,36 +49,38 @@ git checkout mobile-backlog-round-2
 > Not pushing? From your own machine instead:
 > `rsync -avz --exclude node_modules --exclude .git --exclude uploads --exclude .env ./ root@NEW.IP:/opt/hr/`
 
-## 4. Secrets
+## 4. Settings
+
+The database username and password are written into
+`docker-compose.yml`, so `.env` only carries the application's own
+settings:
 
 ```bash
 cd /opt/hr
-cp .env.docker.example .env
+cat > .env <<EOF
+NODE_ENV=production
+PORT=7000
+TZ_OFFSET_MINUTES=180
 
-sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')|" .env
-sed -i "s|^MONGO_ROOT_PASSWORD=.*|MONGO_ROOT_PASSWORD=$(openssl rand -base64 24 | tr -d '\n/+=')|" .env
-sed -i "s|^MONGO_APP_PASSWORD=.*|MONGO_APP_PASSWORD=$(openssl rand -base64 24 | tr -d '\n/+=')|" .env
-sed -i "s|^PUBLIC_URL=.*|PUBLIC_URL=https://negm.cusmohub.store|" .env
-sed -i "s|^SEED_ON_BOOT=.*|SEED_ON_BOOT=true|" .env
-echo "TRUST_PROXY=1" >> .env
+JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
+JWT_EXPIRES_IN=30d
+
+PUBLIC_URL=https://negm.cusmohub.store
+TRUST_PROXY=2
+
+SEED_ON_BOOT=true
+DEFAULT_PASSWORD=$(openssl rand -base64 12 | tr -d '\n/+=')
+EOF
 chmod 600 .env
-
-grep -E '^(JWT_SECRET|MONGO_|PUBLIC_URL|SEED_ON_BOOT|TRUST_PROXY|DEFAULT_PASSWORD)' .env
+cat .env
 ```
 
-### Change the seeded password first
+Write down `DEFAULT_PASSWORD` — it is what you sign in with. Set it
+**before** the first boot: afterwards it is hashed into the rows and
+changing the line does nothing.
 
-The seeder gives all sixteen accounts the same password, and on a server
-with a public domain those are working logins the moment it boots. The
-line to change is already in `.env`:
-
-```bash
-sed -i "s|^DEFAULT_PASSWORD=.*|DEFAULT_PASSWORD=$(openssl rand -base64 12 | tr -d '\n/+=')|" .env
-grep '^DEFAULT_PASSWORD' .env        # write this down — you sign in with it
-```
-
-Do it **before** step 6. After the seeder has run, the password is
-already hashed into the rows and changing this line does nothing.
+`TRUST_PROXY=2` because two proxies sit in front — cloudflared and
+nginx. At 1 every audit line records nginx instead of the caller.
 
 ## 5. nginx (loopback only)
 

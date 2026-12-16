@@ -115,8 +115,12 @@ exports.home = asyncHandler(async (req, res) => {
       nextAction: checkedOut ? null : checkedIn ? MOVEMENT.OUT : MOVEMENT.IN,
       checkInAt: record?.checkIn?.at || null,
       checkOutAt: record?.checkOut?.at || null,
+      checkInPhoto: storage.photoUrl(record?.checkIn?.photo),
+      checkOutPhoto: storage.photoUrl(record?.checkOut?.photo),
       status: record?.status || (day ? ATTENDANCE_STATUS.WAITING : ATTENDANCE_STATUS.OFF),
       project: record?.project?.name || null,
+      checkInPhoto: storage.photoUrl(record?.checkIn?.photo),
+      checkOutPhoto: storage.photoUrl(record?.checkOut?.photo),
       lateMinutes: record?.lateMinutes || 0,
       workedMinutes: record?.workedMinutes || 0,
     },
@@ -259,8 +263,8 @@ async function doPunch(req, res, movement) {
         status: record.status,
         checkInAt: record.checkIn?.at || null,
         checkOutAt: record.checkOut?.at || null,
-        checkInPhoto: record.checkIn?.photo?.url || null,
-        checkOutPhoto: record.checkOut?.photo?.url || null,
+        checkInPhoto: storage.photoUrl(record.checkIn?.photo),
+        checkOutPhoto: storage.photoUrl(record.checkOut?.photo),
         lateMinutes: record.lateMinutes,
         earlyMinutes: record.earlyMinutes,
         workedMinutes: record.workedMinutes,
@@ -478,7 +482,7 @@ exports.team = asyncHandler(async (req, res) => {
     user: { $in: result.items.map((u) => u._id) },
     dayKey: today,
   })
-    .select('user status checkIn.at checkOut.at lateMinutes')
+    .select('user status checkIn.at checkIn.photo checkOut.at checkOut.photo lateMinutes')
     .lean();
   const byUser = Object.fromEntries(records.map((r) => [String(r.user), r]));
 
@@ -490,6 +494,8 @@ exports.team = asyncHandler(async (req, res) => {
           checkInAt: byUser[String(u._id)].checkIn?.at || null,
           checkOutAt: byUser[String(u._id)].checkOut?.at || null,
           lateMinutes: byUser[String(u._id)].lateMinutes,
+          checkInPhoto: storage.photoUrl(byUser[String(u._id)].checkIn?.photo),
+          checkOutPhoto: storage.photoUrl(byUser[String(u._id)].checkOut?.photo),
         }
       : { status: ATTENDANCE_STATUS.WAITING },
   }));

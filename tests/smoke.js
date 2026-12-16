@@ -5329,6 +5329,109 @@ async function main() {
         { body: { identifier: 'owner@najm.sa', password: env.defaultPassword } })).status === 200);
   }
 
+  /* ================= THE PUNCH SELFIE =================
+   *
+   * The photo was being stored correctly all along and still did not reach
+   * the dashboard, for two separate reasons:
+   *
+   *   1. it sat at checkIn.photo.url, three levels down, null on most rows
+   *      because most punches carry no selfie — so a screen reading it could
+   *      not tell "no photo" from "photo you did not find";
+   *   2. that url is written ONCE, out of PUBLIC_URL, at upload time. Every
+   *      photo taken before the domain was set says http://localhost:7000
+   *      for ever, and no browser anywhere else can load it.
+   *
+   * So these check both: that the photo comes back from every endpoint that
+   * returns a punch, and that the url is rebuilt against today's PUBLIC_URL
+   * instead of being trusted from the row.
+   * ================================================================= */
+  {
+    section('the punch selfie comes back from every endpoint');
+
+    const Attendance = req('src/models/Attendance');
+    const storage = req('src/utils/storage');
+    const engine = req('src/utils/attendanceEngine');
+
+    const punchMan = await req('src/models/User').findOne({ code: 'EMP-0981' });
+
+    /* a real 1x1 jpeg, so it travels the whole saveImage path */
+    const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAs'
+      + 'LDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyM'
+      + 'jIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwA'
+      + 'AAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxF'
+      + 'DKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd'
+      + '4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8'
+      + 'vP09fb3+Pn6/9oACAEBAAA/APn+iiigD//Z';
+
+    /* a man who can punch: reuse the electrician, on a fresh day of his own */
+    const freshKey = (() => {
+      const d = new Date();
+      d.setDate(d.getDate() + 40);
+      return d.toISOString().slice(0, 10);
+    })();
+
+    const row = await Attendance.create({
+      user: punchMan._id,
+      dayKey: freshKey,
+      date: req('src/utils/time').dayDate(freshKey),
+      status: 'present',
+      source: 'app',
+      checkIn: { at: new Date(), source: 'app', photo: await storage.saveImage(JPEG, 'punches') },
+    });
+
+    const stored = (await Attendance.findById(row._id).lean()).checkIn.photo;
+    check('the selfie really reached disk, with a key of its own',
+      Boolean(stored?.key) && stored.key.startsWith('punches/'), JSON.stringify(stored));
+    check('and the file is actually served',
+      (await fetch(`${process.env.PUBLIC_URL}/uploads/${stored.key}`)).status === 200);
+
+    /* ---- GET /attendance?from=&to= — the dashboard's own call ---- */
+    const listed = await call('GET', `/attendance?from=${freshKey}&to=${freshKey}&page=1&limit=20`,
+      { token: tokens.owner });
+    const mine = (listed.json.data?.items || []).find((r) => String(r._id) === String(row._id));
+    check('the range the dashboard asks for returns the row', Boolean(mine), listed.status);
+    check('with the photo at the top of it, where a screen will find it',
+      Boolean(mine?.checkInPhoto), JSON.stringify(mine?.checkInPhoto));
+    check('hasPhoto separates "no selfie" from "selfie you did not find"',
+      mine?.hasPhoto === true);
+    check('and the nested one is still there, so nothing reading it breaks',
+      mine?.checkIn?.photo?.url === mine?.checkInPhoto);
+    check('the url points at this server, not at whatever it was saved under',
+      String(mine?.checkInPhoto).startsWith(process.env.PUBLIC_URL), mine?.checkInPhoto);
+
+    /* ---- the stale url, which is the whole point ---- */
+    const stale = engine.present({
+      checkIn: { photo: { key: stored.key, url: `http://localhost:7000/uploads/${stored.key}` } },
+    });
+    check('a photo saved under an old PUBLIC_URL is rebuilt, not handed back dead',
+      stale.checkInPhoto === `${process.env.PUBLIC_URL}/uploads/${stored.key}`, stale.checkInPhoto);
+    check('a Bunny url is left exactly as it is',
+      storage.photoUrl({ key: 'punches/a.jpg', url: 'https://x.b-cdn.net/punches/a.jpg' })
+        === 'https://x.b-cdn.net/punches/a.jpg');
+    check('a row with no selfie says so plainly',
+      engine.present({ checkIn: { at: 1, photo: null } }).checkInPhoto === null);
+    check('and is not claimed to have one',
+      engine.present({ checkIn: { at: 1, photo: null } }).hasPhoto === false);
+
+    /* ---- every other endpoint that hands out a punch ---- */
+    const one = await call('GET', `/attendance/${row._id}`, { token: tokens.owner });
+    check('GET /attendance/:id carries it', Boolean(one.json.data?.attendance?.checkInPhoto), one.status);
+
+    const byUser = await call('GET', `/attendance/user/${punchMan._id}?from=${freshKey}&to=${freshKey}`,
+      { token: tokens.owner });
+    check('the one-employee history carries it',
+      Boolean((byUser.json.data?.items || [])[0]?.checkInPhoto), byUser.status);
+
+    const board = await call('GET', `/attendance/board?day=${freshKey}`, { token: tokens.owner });
+    const onBoard = (board.json.data?.rows || board.json.data?.items || [])
+      .find((r) => String(r.attendanceId) === String(row._id));
+    check('the supervisor board carries it, which is where it gets checked',
+      Boolean(onBoard?.checkInPhoto), JSON.stringify(onBoard || board.json.data).slice(0, 120));
+
+    await Attendance.deleteOne({ _id: row._id });
+  }
+
+
   /* ---- 404 envelope ---- */
   const missing = await call('GET', '/nope', { token: tokens.owner });
   check('unknown route returns the standard failure envelope',
