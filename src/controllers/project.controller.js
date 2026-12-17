@@ -49,16 +49,71 @@ exports.get = asyncHandler(async (req, res) => {
     .populate('allowedUsers', 'code name nameEn');
   if (!project) throw ApiError.notFound('Site not found', 'PROJECT_NOT_FOUND');
 
-  const [employeeCount, todayPresent] = await Promise.all([
+  /*
+   * The men on this site come back with it.
+   *
+   * The screen that opens a site always wants both, and fetching them apart
+   * meant two round trips and a moment where the header said 30 employees
+   * while the list below it was still empty.
+   *
+   * Capped, because a site is not guaranteed to be small: past the cap the
+   * list is cut and `users.truncated` says so, with GET /projects/:id/employees
+   * there to page through the rest. A silently short list would read as a
+   * site that has lost half its men.
+   */
+  const USER_CAP = 200;
+
+  const [employeeCount, todayPresent, staff, todayRows] = await Promise.all([
     User.countDocuments({ projects: project._id, status: { $ne: USER_STATUS.SUSPENDED } }),
     Attendance.countDocuments({
       project: project._id,
       dayKey: dayKey(),
       'checkIn.at': { $ne: null },
     }),
+    User.find({ projects: project._id })
+      .select('code name nameEn accountNumber jobTitle department role status shift avatar')
+      .populate('shift', 'name type')
+      .sort({ name: 1 })
+      .limit(USER_CAP + 1)
+      .lean(),
+    /* so each man carries whether he is in today, which is the first thing
+       anybody opening a site wants to know */
+    Attendance.find({ project: project._id, dayKey: dayKey() })
+      .select('user status checkIn.at checkOut.at lateMinutes')
+      .lean(),
   ]);
 
-  return ok(res, { project, stats: { employeeCount, todayPresent } });
+  const todayBy = Object.fromEntries(todayRows.map((r) => [String(r.user), r]));
+  const truncated = staff.length > USER_CAP;
+  const items = (truncated ? staff.slice(0, USER_CAP) : staff).map((u) => {
+    const row = todayBy[String(u._id)];
+    return {
+      ...u,
+      avatar: u.avatar?.url || null,
+      today: row
+        ? {
+          status: row.status,
+          checkInAt: row.checkIn?.at || null,
+          checkOutAt: row.checkOut?.at || null,
+          lateMinutes: row.lateMinutes || 0,
+        }
+        : null,
+    };
+  });
+
+  return ok(res, {
+    project,
+    stats: { employeeCount, todayPresent },
+    users: {
+      items,
+      /* every man on the site, suspended included — `employeeCount` above
+         counts only the active ones, and two different numbers on one
+         screen need to say which is which */
+      total: staff.length > USER_CAP ? await User.countDocuments({ projects: project._id }) : staff.length,
+      shown: items.length,
+      truncated,
+    },
+  });
 });
 
 /** POST /projects */
