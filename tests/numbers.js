@@ -729,6 +729,57 @@ async function main() {
   check('a month that does not exist is refused',
     bad.status === 400 && bad.json.code === 'BAD_MONTH', `${bad.status} ${bad.json.code}`);
 
+  /* ================================================================
+   * 7. THE SITES LIST PAGES AT 50, NOT 20
+   * ================================================================ */
+  section('the sites list takes 50 a page');
+
+  {
+    const Project = req('src/models/Project');
+    const before = await col('projects').countDocuments();
+
+    /* enough to prove 50 rather than 20, and that page 2 picks up where
+       page 1 stopped — a limit that is wired into skip but not into the
+       query would still return 50 and silently repeat rows */
+    const made = [];
+    for (let i = 0; i < 60 - before; i++) {
+      made.push({
+        /* projects carry a unique code; null twice is a duplicate */
+        code: `PJT-T${String(i).padStart(3, '0')}`,
+        name: `موقع اختبار ${String(i).padStart(3, '0')}`,
+        location: { lat: 24.7 + i / 1000, lng: 46.6 + i / 1000 },
+        radius: 120, active: true, createdAt: new Date(Date.now() + i * 1000),
+      });
+    }
+    if (made.length) await Project.insertMany(made, { validateBeforeSave: false });
+    const total = await col('projects').countDocuments();
+
+    const one = await call('GET', '/projects?page=1', { token });
+    eq('the page size the server reports', one.json.data?.pagination?.limit, 50);
+    eq('and the rows it actually sends', (one.json.data?.items || []).length, 50);
+    eq('the total is every site', one.json.data?.pagination?.total, total);
+
+    const two = await call('GET', '/projects?page=2', { token });
+    eq('page two holds the remainder', (two.json.data?.items || []).length, total - 50);
+
+    const ids = new Set((one.json.data.items || []).map((x) => String(x._id)));
+    check('and repeats nothing from page one',
+      (two.json.data.items || []).every((x) => !ids.has(String(x._id))),
+      'the skip and the limit disagree');
+
+    /* the rest of the API must NOT have moved */
+    const users = await call('GET', '/users?page=1', { token });
+    eq('the employees list is still 20', users.json.data?.pagination?.limit, 20);
+    const att = await call('GET', '/attendance?page=1', { token });
+    eq('attendance is still 20', att.json.data?.pagination?.limit, 20);
+
+    check('a client still cannot choose its own page size',
+      (await call('GET', '/users?page=1&limit=500', { token })).json.data?.pagination?.limit === 20,
+      'an unbounded ?limit= would let anyone pull the whole table');
+
+    await Project.deleteMany({ name: /^موقع اختبار / });
+  }
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();

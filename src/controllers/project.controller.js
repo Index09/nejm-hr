@@ -22,6 +22,9 @@ exports.list = asyncHandler(async (req, res) => {
   if (req.query.active !== undefined) filter.active = req.query.active === 'true';
 
   const result = await paginateQuery(Project, filter, {
+    /* 50, not the usual 20: there are a few dozen sites at most and the
+       screen draws them as cards, so paging them is friction for nothing */
+    limit: 50,
     page,
     sort: { createdAt: 1 },
     populate: { path: 'manager', select: 'code name nameEn' },
