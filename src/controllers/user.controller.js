@@ -165,14 +165,14 @@ exports.create = asyncHandler(async (req, res) => {
     mustChangePassword: !body.password,
   });
 
-  if (user.email) {
-    emailUtil.sendWelcome({
-      to: user.email,
-      name: user.name,
-      accountNumber: user.accountNumber,
-      password,
-    });
-  }
+  // if (user.email) {
+  //   emailUtil.sendWelcome({
+  //     to: user.email,
+  //     name: user.name,
+  //     accountNumber: user.accountNumber,
+  //     password,
+  //   });
+  // }
 
   audit.log(req, {
     action: 'user.create',

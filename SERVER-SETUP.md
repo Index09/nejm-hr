@@ -65,7 +65,7 @@ TZ_OFFSET_MINUTES=180
 JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 JWT_EXPIRES_IN=30d
 
-PUBLIC_URL=https://negm.cusmohub.store
+PUBLIC_URL=https://nejm-live.cusmohub.store
 TRUST_PROXY=2
 
 SEED_ON_BOOT=true
@@ -93,7 +93,7 @@ server {
     # there is nothing to gain by listening on the public interface and
     # a port to be scanned if you do.
     listen 127.0.0.1:8080;
-    server_name negm.cusmohub.store;
+    server_name nejm-live.cusmohub.store;
 
     # default is 1m — attachments and base64 selfies would 413
     client_max_body_size 16m;
@@ -142,7 +142,7 @@ tunnel: najm-hr
 credentials-file: /root/.cloudflared/TUNNEL-UUID.json
 
 ingress:
-  - hostname: negm.cusmohub.store
+  - hostname: nejm-live.cusmohub.store
     service: http://127.0.0.1:8080
     originRequest:
       # UNDER nginx's 60s, which is under node's 65s. Each hop must be
@@ -158,13 +158,13 @@ Put the real UUID in `credentials-file`, then route the hostname and
 run it as a service:
 
 ```bash
-cloudflared tunnel route dns najm-hr negm.cusmohub.store
+cloudflared tunnel route dns najm-hr nejm-live.cusmohub.store
 cloudflared service install
 systemctl enable --now cloudflared
 systemctl status cloudflared --no-pager
 ```
 
-In the Cloudflare dashboard the DNS record for `negm.cusmohub.store`
+In the Cloudflare dashboard the DNS record for `nejm-live.cusmohub.store`
 should now be a proxied CNAME to `<uuid>.cfargotunnel.com`, created for
 you by that `route dns` command.
 
@@ -194,14 +194,14 @@ The seeder runs once and puts in 16 users, 5 sites, 4 shifts, 7 roles,
 
 ```bash
 curl -s localhost:7000/api/v1/health
-curl -s https://negm.cusmohub.store/api/v1/health
+curl -s https://nejm-live.cusmohub.store/api/v1/health
 ```
 
 ## 7. Sign in
 
 ```bash
 cd /opt/hr && . ./.env
-curl -s -X POST https://negm.cusmohub.store/api/v1/auth/login \
+curl -s -X POST https://nejm-live.cusmohub.store/api/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d "{\"identifier\":\"owner@najm.sa\",\"password\":\"$DEFAULT_PASSWORD\"}"
 ```

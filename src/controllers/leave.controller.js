@@ -494,22 +494,22 @@ exports.extend = asyncHandler(async (req, res) => {
   const fromDays = addDays === null ? null : time.addDays(leave.toKey, addDays);
   const toKey = asked || fromDays;
 
-  // if (asked && fromDays && asked !== fromDays) {
-  //   throw ApiError.badRequest(
-  //     `\`days\` and \`toKey\` disagree: ${leave.toKey} plus ${addDays} days is ${fromDays}, not ${asked}`,
-  //     'EXTENSION_MISMATCH',
-  //     [
-  //       { field: 'toKey', message: `sent ${asked}` },
-  //       { field: 'days', message: `${addDays} day(s) from ${leave.toKey} is ${fromDays}` },
-  //     ]
-  //   );
-  // }
-  // if (toKey <= leave.toKey) {
-  //   throw ApiError.badRequest(
-  //     `The leave already runs to ${leave.toKey}; an extension must end after it`,
-  //     'NOT_AN_EXTENSION'
-  //   );
-  // }
+  if (asked && fromDays && asked !== fromDays) {
+    throw ApiError.badRequest(
+      `\`days\` and \`toKey\` disagree: ${leave.toKey} plus ${addDays} days is ${fromDays}, not ${asked}`,
+      'EXTENSION_MISMATCH',
+      [
+        { field: 'toKey', message: `sent ${asked}` },
+        { field: 'days', message: `${addDays} day(s) from ${leave.toKey} is ${fromDays}` },
+      ]
+    );
+  }
+  if (toKey <= leave.toKey) {
+    throw ApiError.badRequest(
+      `The leave already runs to ${leave.toKey}; an extension must end after it`,
+      'NOT_AN_EXTENSION'
+    );
+  }
 
   /* the days being added must not already belong to another leave */
   const clash = await leaves.overlapping(leave.user, time.addDays(leave.toKey, 1), toKey, leave._id);

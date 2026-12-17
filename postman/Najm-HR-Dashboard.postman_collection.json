@@ -2220,6 +2220,44 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Costs — تكاليف المشاريع",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "description": "What every site cost in a month, split five ways: موظفوا الشركة · العمالة الإيجارية · المعدات · السيفتي · الإضافيات.\n\nEach figure is charged to the site the work HAPPENED on, not the one the man is assigned to on paper — a man sent to another yard for a week costs that yard, because his attendance rows say so.\n\nBehind `payroll:view`, not `projects:view`: a site supervisor may see his own yard without seeing what everybody earns.\n\n`month` defaults to the current one. `projectId` narrows it to a single site, and returns the same figures that site has in the full list.\n\nEvery part adds up: the five categories make each site total, the sites plus `unassigned` make the headline, and `totals` is the same sum taken down the columns instead of across the rows.\n\n`notes.daysWithNoSalary` and `notes.issuesWithNoPrice` count what could not be priced, so a figure that looks low says why rather than quietly dropping the cost.",
+            "url": {
+              "raw": "{{baseUrl}}/projects/costs?month=2026-12&projectId={{projectId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "costs"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-12",
+                  "description": "YYYY-MM. Defaults to this month."
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "description": "One site only. Leave it out for all of them.",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "response": []
         }
       ],
       "description": "A site is a project, and its range is what makes a punch valid."
@@ -3639,23 +3677,29 @@
           "response": []
         },
         {
-          "name": "TODO · DELETE /rental-workers/:id/ledger/:lineId",
+          "name": "Delete a statement line",
           "request": {
             "method": "DELETE",
-            "header": [],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "description": "Removes ONE line from a rental worker's statement, and rebalances what he is owed.\n\nOnly a `manual` line can go. A line posted by an attendance sheet, an extras sheet or a payroll run is refused with `409 LINE_NOT_MANUAL` — those are the record of something that actually happened, and deleting one here would leave the sheet saying it was paid while the statement says it was not. Reverse the sheet instead.\n\nBehind `rental_workers:update` rather than `:delete`: it is an edit to a statement, not the removal of a worker.\n\nThe whole line is written to the audit log before it goes, so what was removed is still answerable a year from now. The reply carries `was`, `change` and the new `balance`.",
             "url": {
-              "raw": "{{baseUrl}}/rental-workers/{{userId}}/ledger/{{lineId}}",
+              "raw": "{{baseUrl}}/rental-workers/{{workerId}}/ledger/{{lineId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "rental-workers",
-                "{{userId}}",
+                "{{workerId}}",
                 "ledger",
                 "{{lineId}}"
               ]
-            },
-            "description": "**Not documented yet.**\n\nThis route exists on the server and the generator put a stub here so\nit would not go unnoticed. Replace the name, fill in a real body and\nwrite what it is for — then it is carried across untouched on every\nrebuild from here on."
+            }
           },
           "response": []
         }
@@ -5149,21 +5193,50 @@
           "response": []
         },
         {
-          "name": "TODO · GET /messages/incoming",
+          "name": "Incoming — الواردة من الموظفين",
           "request": {
             "method": "GET",
-            "header": [],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "description": "Messages sent UP from the phone — the «الواردة من الموظفين» screen.\n\nWho counts as \"from an employee\" is read from the sender's role at read time, not from a flag written on the message. That is deliberate: messages sent before the screen existed carry no flag, and would have been invisible here forever.\n\nEach row carries its `replies`, whether it was `answered`, and `awaitingUs` — the ones nobody has come back to. `search` matches the subject, the body, the code AND the sender's name, because that is what people actually type.\n\nMust be registered BEFORE `/:id`, or `incoming` is read as a message id.",
             "url": {
-              "raw": "{{baseUrl}}/messages/incoming",
+              "raw": "{{baseUrl}}/messages/incoming?type=complaint&awaiting=true&search=&page=1",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "messages",
                 "incoming"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "complaint",
+                  "disabled": true
+                },
+                {
+                  "key": "awaiting",
+                  "value": "true",
+                  "description": "Only the ones nobody has answered.",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Subject, body, code or sender name.",
+                  "disabled": true
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                }
               ]
-            },
-            "description": "**Not documented yet.**\n\nThis route exists on the server and the generator put a stub here so\nit would not go unnoticed. Replace the name, fill in a real body and\nwrite what it is for — then it is carried across untouched on every\nrebuild from here on."
+            }
           },
           "response": []
         }

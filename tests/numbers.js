@@ -1,0 +1,745 @@
+/* ------------------------------------------------------------------
+ * Do the numbers add up?
+ *
+ *   npm run numbers
+ *
+ * Every other test in this repo asks whether an endpoint answers. This one
+ * asks whether what it answers is TRUE — the dashboard counters, the payroll
+ * arithmetic, the project costs and the report totals, each recomputed here
+ * from the raw collections and held against what the API said.
+ *
+ * The recomputation is deliberately written out longhand rather than
+ * calling src/utils/payroll.js. A test that reuses the code it is checking
+ * proves only that the code is consistent with itself: if dailyRate were
+ * salary/31 both sides would agree and both would be wrong. So the money
+ * rules are restated here from how they are meant to behave, and the two
+ * are compared. Where they disagree, one of them is a bug — the point of
+ * this file is to say which.
+ * ------------------------------------------------------------------ */
+const path = require('path');
+const ROOT = path.join(__dirname, '..');
+const req = (p) => require(path.join(ROOT, p));
+
+let pass = 0;
+let fail = 0;
+const fails = [];
+const check = (label, cond, extra = '') => {
+  if (cond) { pass += 1; console.log(`PASS  ${label}`); }
+  else { fail += 1; fails.push(label); console.log(`FAIL  ${label}  ${extra}`); }
+};
+/** Figures are compared as whole riyals; money is rounded everywhere. */
+const eq = (label, got, want, note = '') =>
+  check(label, got === want, `api=${got} recomputed=${want} ${note}`);
+const section = (t) => console.log(`\n===== ${t} =====`);
+
+async function main() {
+  const { MongoMemoryServer } = require('mongodb-memory-server');
+  const mongod = await MongoMemoryServer.create();
+  process.env.MONGO_URI = mongod.getUri('najm_numbers');
+  process.env.JWT_SECRET = 'numbers-secret';
+  process.env.NODE_ENV = 'test';
+  const PORT = 7123;
+  process.env.PUBLIC_URL = `http://127.0.0.1:${PORT}`;
+
+  const { connectDB } = req('src/config/db');
+  const mongoose = require('mongoose');
+  await connectDB();
+  const { seed } = req('src/seed/index');
+  await seed({ fresh: true, quiet: true });
+
+  const app = req('src/app');
+  const server = app.listen(PORT);
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${PORT}/api/v1`;
+
+  const call = async (method, url, { token, body } = {}) => {
+    const res = await fetch(base + url, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: await res.json().catch(() => ({})) };
+  };
+
+  const env = req('src/config/env');
+  const login = await call('POST', '/auth/login',
+    { body: { identifier: 'owner@najm.sa', password: env.defaultPassword } });
+  const token = login.json.data?.token;
+  if (!token) throw new Error('could not sign in as the owner');
+
+  /* raw collections — the source of truth everything is held against */
+  const db = mongoose.connection.db;
+  const col = (n) => db.collection(n);
+  const time = req('src/utils/time');
+
+  /* ================================================================
+   * 1. THE DASHBOARD — today's board
+   * ================================================================ */
+  section("dashboard: today's counters against the attendance rows");
+
+  const home = (await call('GET', '/dashboard', { token })).json.data;
+  const today = time.dayKey();
+
+  const rows = await col('attendances').find({ dayKey: today }).toArray();
+  const byUser = Object.fromEntries(rows.map((r) => [String(r.user), r]));
+
+  /*
+   * The dashboard buckets PEOPLE, not attendance rows, and that distinction
+   * is the whole design: a man with no row is not absent. If his shift
+   * covers today he is "waiting" — not due in yet — and if it does not, the
+   * day is a rest day for him and he is "off". Counting stored rows instead
+   * reports five men as missing who are simply not working today.
+   *
+   * So the roll is rebuilt the same way. time.shiftForDay is used to read
+   * the roster, which is a lookup rather than one of the figures under
+   * test; the bucketing, the percentages and the totals below are all
+   * worked out here.
+   */
+  const staff = await col('users').find({ status: { $ne: 'suspended' } }).toArray();
+  const shifts = await col('shifts').find({}).toArray();
+  const shiftById = Object.fromEntries(shifts.map((x) => [String(x._id), x]));
+
+  const bucket = { present: 0, onTime: 0, late: 0, earlyOut: 0, absent: 0, leave: 0, off: 0, waiting: 0 };
+  for (const person of staff) {
+    const record = byUser[String(person._id)];
+    const shift = person.shift ? shiftById[String(person.shift)] : null;
+    const dayDef = shift ? time.shiftForDay(shift, today) : null;
+    const status = record?.status || (dayDef ? 'waiting' : 'off');
+
+    if (status === 'present') { bucket.present++; bucket.onTime++; }
+    else if (status === 'late') { bucket.present++; bucket.late++; }
+    else if (status === 'early_out') { bucket.present++; bucket.earlyOut++; }
+    else if (status === 'absent') bucket.absent++;
+    else if (status === 'leave') bucket.leave++;
+    else if (status === 'off') bucket.off++;
+    else bucket.waiting++;
+  }
+
+  eq('present = on time + late + early out', home.attendance.present, bucket.present);
+  check('and that is what the three parts actually add to',
+    bucket.present === bucket.onTime + bucket.late + bucket.earlyOut);
+  eq('on time', home.attendance.onTime, bucket.onTime);
+  eq('late', home.attendance.late, bucket.late);
+  eq('early out', home.attendance.earlyOut, bucket.earlyOut);
+  eq('absent', home.attendance.absent, bucket.absent);
+  eq('on leave', home.attendance.leave, bucket.leave);
+  eq('rest day — a man with no shift today, not a missing row',
+    home.attendance.off, bucket.off);
+  eq('waiting — has a shift today but has not punched yet',
+    home.attendance.waiting, bucket.waiting);
+
+  const expected = staff.length;
+  eq('expected is the whole non-suspended workforce', home.attendance.expected, expected);
+
+  const due = expected - bucket.off - bucket.leave;
+  eq('due in excludes rest days and people on leave', home.attendance.due, due);
+  eq('the rate is present over those due in',
+    home.attendance.rate, due ? Math.round((bucket.present / due) * 100) : 0, `due=${due}`);
+
+  const accounted = bucket.present + bucket.absent + bucket.leave + bucket.off + bucket.waiting;
+  eq('accountedFor counts every man exactly once', home.attendance.accountedFor, accounted);
+  check('and nobody falls between the tiles',
+    home.attendance.accountedFor === expected,
+    `${home.attendance.accountedFor} vs ${expected} on the books`);
+
+  /* ---- headcount ---- */
+  section('dashboard: headcount against the users collection');
+  const [active, onLeave, suspended, allUsers] = await Promise.all([
+    col('users').countDocuments({ status: 'active' }),
+    col('users').countDocuments({ status: 'on_leave' }),
+    col('users').countDocuments({ status: 'suspended' }),
+    col('users').countDocuments({}),
+  ]);
+  eq('active', home.workforce.active, active);
+  eq('on leave', home.workforce.onLeave, onLeave);
+  eq('suspended', home.workforce.suspended, suspended);
+  eq('total is every row in users', home.workforce.total, allUsers);
+  check('and the three parts make the whole',
+    active + onLeave + suspended === allUsers,
+    `${active}+${onLeave}+${suspended} vs ${allUsers} — a status outside the three would hide here`);
+
+  /* ---- pending requests ---- */
+  const pendingReal = await col('requests').countDocuments({ status: 'pending' });
+  eq('pending approvals', home.approvals.pending, pendingReal);
+
+  /* ---- per-site board ---- */
+  section('dashboard: the per-site rows');
+  for (const row of home.sites) {
+    const assigned = await col('users').countDocuments({
+      projects: new mongoose.Types.ObjectId(String(row.id)), status: { $ne: 'suspended' },
+    });
+    const here = rows.filter((r) => String(r.project) === String(row.id)
+      && ['present', 'late', 'early_out'].includes(r.status)).length;
+    eq(`${row.name}: present`, row.present, here);
+    eq(`${row.name}: rate`, row.rate, row.expected ? Math.round((here / row.expected) * 100) : 0);
+    check(`${row.name}: expected is no more than the men assigned to it`,
+      row.expected <= assigned || assigned === 0,
+      `expected=${row.expected} assigned=${assigned}`);
+  }
+
+  /* ---- rental daily cost ---- */
+  section('dashboard: what the rental workers cost a day');
+  const activeRentals = await col('rentalworkers').find({ status: 'active' }).toArray();
+  eq('active rental workers', home.rental.active, activeRentals.length);
+  eq('their daily cost is the sum of the daily rates',
+    home.rental.dailyCost, activeRentals.reduce((n, w) => n + (w.dailyRate || 0), 0));
+
+  /* ---- the week behind ---- */
+  section('dashboard: the seven-day trend');
+  for (const d of home.week) {
+    const dayRows = await col('attendances').find({ dayKey: d.day }).toArray();
+    const counted = dayRows.filter((r) => !['off', 'leave'].includes(r.status)).length;
+    const was = dayRows.filter((r) => ['present', 'late', 'early_out'].includes(r.status)).length;
+    if (!dayRows.length) {
+      check(`${d.day}: a day nobody recorded is a gap, not nought per cent`,
+        d.rate === null || d.day === today, String(d.rate));
+    } else if (counted) {
+      eq(`${d.day}: rate`, d.rate, Math.round((was / counted) * 100));
+    }
+  }
+
+  /* ================================================================
+   * 2. PROJECTS — headcount and today's attendance per site
+   * ================================================================ */
+  section('projects: employees and today-present per site');
+
+  const sites = await col('projects').find({}).toArray();
+  for (const site of sites.slice(0, 5)) {
+    const got = (await call('GET', `/projects/${site._id}`, { token })).json.data;
+    const staff = await col('users').countDocuments({
+      projects: site._id, status: { $ne: 'suspended' },
+    });
+    const present = await col('attendances').countDocuments({
+      project: site._id, dayKey: today, 'checkIn.at': { $ne: null },
+    });
+    eq(`${site.name}: employees`, got.stats.employeeCount, staff);
+    eq(`${site.name}: present today`, got.stats.todayPresent, present);
+  }
+
+  /* ================================================================
+   * 3. PAYROLL — every row's arithmetic, done again by hand
+   * ================================================================ */
+  section('payroll: each row recomputed from salary, attendance and extras');
+
+  const month = today.slice(0, 7);
+  const gen = await call('POST', '/payroll', { token, body: { month } });
+  check('a staff payroll can be generated', gen.status === 201,
+    `${gen.status} ${gen.json.code || ''} ${gen.json.message || ''}`);
+
+  if (gen.status === 201) {
+    const payroll = gen.json.data.payroll;
+    const rules = payroll.rules;
+    const { fromKey, toKey } = payroll;
+
+    console.log(`      window ${fromKey} → ${toKey}, lateMode=${rules.lateMode}, `
+      + `absenceMode=${rules.absenceMode}, decisionMode=${rules.decisionMode}, `
+      + `grace=${rules.monthlyGraceMinutes}min`);
+
+    /* the rules, restated — NOT imported from utils/payroll.js */
+    const daily = (salary) => (salary > 0 ? salary / 30 : 0);
+    const lateCost = (mins, salary) => {
+      if (rules.lateMode === 'none') return 0;
+      if (rules.lateMode === 'flat') {
+        return Math.max(0, mins - rules.monthlyGraceMinutes) * (Number(rules.latePerMinute) || 0);
+      }
+      const d = daily(salary);
+      if (!d) return 0;
+      if (rules.lateMode === 'quarter') return mins > rules.quarterThresholdMinutes ? d / 4 : 0;
+      return (Math.max(0, mins - rules.monthlyGraceMinutes) * d) / rules.workdayMinutes;
+    };
+    const absenceCost = (days, salary) => {
+      const d = daily(salary);
+      if (rules.absenceMode === 'none' || !d) return 0;
+      return days * d * (rules.absenceMode === 'double' ? 2 : 1);
+    };
+
+    const attendance = await col('attendances')
+      .find({ dayKey: { $gte: fromKey, $lte: toKey } }).toArray();
+    const extras = await col('extras')
+      .find({ status: 'approved', dayKey: { $gte: fromKey, $lte: toKey } }).toArray();
+
+    let bad = 0;
+    let checkedRows = 0;
+    const money = { base: 0, additions: 0, deductions: 0, net: 0 };
+
+    for (const row of payroll.rows) {
+      const mine = attendance.filter((a) => String(a.user) === String(row.user));
+      const absent = mine.filter((a) => a.status === 'absent').length;
+      const leave = mine.filter((a) => a.status === 'leave').length;
+      const off = mine.filter((a) => a.status === 'off').length;
+      const present = mine.length - absent - leave - off;
+      const lateMinutes = mine.reduce((n, a) => n + (a.lateMinutes || 0), 0);
+
+      const owedExtras = extras.reduce((n, sheet) => n + (sheet.rows || [])
+        .filter((r) => r.user && String(r.user) === String(row.user) && r.pay === 'none')
+        .reduce((m, r) => m + (r.amount || 0), 0), 0);
+
+      const flagged = absent > 0 || lateMinutes > rules.monthlyGraceMinutes;
+      const decision = !flagged ? 'none' : (rules.decisionMode === 'auto' ? 'deduct' : 'pending');
+      const deductions = decision === 'deduct'
+        ? Math.round(lateCost(lateMinutes, row.base) + absenceCost(absent, row.base))
+        : 0;
+      const net = Math.round(row.base - deductions + owedExtras);
+
+      const wrong = [];
+      if (row.detail.present !== present) wrong.push(`present ${row.detail.present}≠${present}`);
+      if (row.detail.absent !== absent) wrong.push(`absent ${row.detail.absent}≠${absent}`);
+      if (row.detail.leave !== leave) wrong.push(`leave ${row.detail.leave}≠${leave}`);
+      if (row.detail.off !== off) wrong.push(`off ${row.detail.off}≠${off}`);
+      if (row.detail.lateMinutes !== lateMinutes) wrong.push(`lateMin ${row.detail.lateMinutes}≠${lateMinutes}`);
+      if (row.additions !== owedExtras) wrong.push(`additions ${row.additions}≠${owedExtras}`);
+      if (row.decision !== decision) wrong.push(`decision ${row.decision}≠${decision}`);
+      if (row.deductions !== deductions) wrong.push(`deductions ${row.deductions}≠${deductions}`);
+      if (row.net !== net) wrong.push(`net ${row.net}≠${net}`);
+      if (wrong.length) { bad += 1; console.log(`      ${row.code} ${row.name}: ${wrong.join(', ')}`); }
+
+      checkedRows += 1;
+      money.base += row.base;
+      money.additions += row.additions;
+      money.deductions += row.deductions;
+      money.net += row.net;
+    }
+
+    check(`every payroll row's arithmetic holds (${checkedRows} rows)`, bad === 0, `${bad} wrong`);
+    check('a row never pays out less than nothing',
+      payroll.rows.every((r) => r.net >= 0), 'a negative net would be money owed back');
+    check('net is always base minus deductions plus additions',
+      payroll.rows.every((r) => r.net === Math.round(r.base - r.deductions + r.additions)));
+
+    const t = gen.json.data.totals;
+    eq('totals.rows', t.rows, checkedRows);
+    eq('totals.base is the sum of the rows', t.base, money.base);
+    eq('totals.additions', t.additions, money.additions);
+    eq('totals.deductions', t.deductions, money.deductions);
+    eq('totals.net', t.net, money.net);
+    eq('totals.pending counts the rows awaiting a human',
+      t.pending, payroll.rows.filter((r) => r.decision === 'pending').length);
+    check('and the totals are self-consistent',
+      t.net === Math.round(t.base - t.deductions + t.additions),
+      `${t.net} vs ${t.base}-${t.deductions}+${t.additions}`);
+
+    /*
+     * Everything above ran on decisionMode=manual, where every flagged row
+     * is parked as `pending` and deducts NOTHING. So the agreement proved
+     * only that nought equals nought: the late and absence formulas were
+     * never reached. Here the same month is run again on `auto`, where the
+     * money actually comes off, and the two formulas are checked against
+     * figures that are not zero.
+     */
+    /*
+     * The seeded month holds nobody late past the grace and nobody absent,
+     * so there is nothing for the deduction rules to bite on. Two days are
+     * planted here — one long lateness, two absences — against two men who
+     * are already in the run, inside the payroll window. Without them the
+     * section below compares nought with nought and calls it agreement.
+     */
+    const payable = payroll.rows.filter((r) => r.base > 0);
+    const lateMan = payable[0];
+    const absentMan = payable[1] || payable[0];
+    const PLANTED_LATE = rules.monthlyGraceMinutes + 50;
+    const dayA = time.addDays(fromKey, 2);
+    const dayB = time.addDays(fromKey, 3);
+    const dayC = time.addDays(fromKey, 4);
+
+    await col('attendances').deleteMany({
+      user: { $in: [lateMan.user, absentMan.user].map((u) => new mongoose.Types.ObjectId(String(u))) },
+      dayKey: { $in: [dayA, dayB, dayC] },
+    });
+    await col('attendances').insertMany([
+      {
+        user: new mongoose.Types.ObjectId(String(lateMan.user)),
+        dayKey: dayA, date: time.dayDate(dayA), status: 'late',
+        lateMinutes: PLANTED_LATE, earlyMinutes: 0, workedMinutes: 400,
+        source: 'app', corrections: [], locked: false,
+        createdAt: new Date(), updatedAt: new Date(),
+      },
+      ...[dayB, dayC].map((d) => ({
+        user: new mongoose.Types.ObjectId(String(absentMan.user)),
+        dayKey: d, date: time.dayDate(d), status: 'absent',
+        lateMinutes: 0, earlyMinutes: 0, workedMinutes: 0,
+        source: 'admin', corrections: [], locked: false,
+        createdAt: new Date(), updatedAt: new Date(),
+      })),
+    ]);
+    console.log(`      planted: ${lateMan.code} ${PLANTED_LATE}min late on ${dayA}, `
+      + `${absentMan.code} absent ${dayB} and ${dayC}`);
+
+    await call('DELETE', `/payroll/${payroll._id || payroll.id}`, { token });
+    const toAuto = await call('PATCH', '/settings',
+      { token, body: { payroll: { ...rules, decisionMode: 'auto' } } });
+    check('the decision mode can be switched to automatic', toAuto.status === 200,
+      `${toAuto.status} ${toAuto.json.code || ''}`);
+
+    const auto = await call('POST', '/payroll', { token, body: { month } });
+    check('and the month regenerates on it', auto.status === 201,
+      `${auto.status} ${auto.json.code || ''}`);
+
+    if (auto.status === 201) {
+      const ap = auto.json.data.payroll;
+      const arules = ap.rules;
+      let abad = 0;
+      let deducted = 0;
+
+      for (const row of ap.rows) {
+        const lateMinutes = row.detail.lateMinutes;
+        const absent = row.detail.absent;
+        const flagged = absent > 0 || lateMinutes > arules.monthlyGraceMinutes;
+        const expectDecision = flagged ? 'deduct' : 'none';
+
+        const expectLate = Math.round(lateCost(lateMinutes, row.base));
+        const expectAbsence = Math.round(absenceCost(absent, row.base));
+        const expectTotal = flagged
+          ? Math.round(lateCost(lateMinutes, row.base) + absenceCost(absent, row.base))
+          : 0;
+
+        if (expectTotal > 0) deducted += 1;
+
+        const wrong = [];
+        if (row.decision !== expectDecision) wrong.push(`decision ${row.decision}≠${expectDecision}`);
+        if (row.deductions !== expectTotal) wrong.push(`deductions ${row.deductions}≠${expectTotal}`);
+        if (row.detail.lateDeduction !== expectLate) {
+          wrong.push(`lateDeduction ${row.detail.lateDeduction}≠${expectLate}`);
+        }
+        if (row.detail.absenceDeduction !== expectAbsence) {
+          wrong.push(`absenceDeduction ${row.detail.absenceDeduction}≠${expectAbsence}`);
+        }
+        if (row.net !== Math.round(row.base - expectTotal + row.additions)) {
+          wrong.push(`net ${row.net}`);
+        }
+        if (wrong.length) { abad += 1; console.log(`      ${row.code} ${row.name}: ${wrong.join(', ')}`); }
+      }
+
+      check(`on automatic, every deduction is right (${ap.rows.length} rows)`, abad === 0, `${abad} wrong`);
+      check(`and money really came off somebody (${deducted} rows)`, deducted > 0,
+        'every deduction was nought, so the formulas are still untested');
+      check('nothing is left pending when the system decides for itself',
+        ap.rows.every((r) => r.decision !== 'pending'));
+
+      /* lateMode=minute: the charge is pro-rata against a working day */
+      const lateRow = ap.rows.find((r) => r.detail.lateMinutes > arules.monthlyGraceMinutes && r.base > 0);
+      if (lateRow && arules.lateMode === 'minute') {
+        const over = lateRow.detail.lateMinutes - arules.monthlyGraceMinutes;
+        const byHand = Math.round((over * (lateRow.base / 30)) / arules.workdayMinutes);
+        check(`${lateRow.code}: ${over} chargeable minutes cost a slice of one day's pay`,
+          lateRow.detail.lateDeduction === byHand,
+          `${lateRow.detail.lateDeduction} vs ${over}×(${lateRow.base}/30)/${arules.workdayMinutes}=${byHand}`);
+      }
+
+      /* absenceMode=day: one absent day costs one day's pay, thirty to the month */
+      const absRow = ap.rows.find((r) => r.detail.absent > 0 && r.base > 0);
+      if (absRow && arules.absenceMode === 'day') {
+        const byHand = Math.round(absRow.detail.absent * (absRow.base / 30));
+        check(`${absRow.code}: ${absRow.detail.absent} absent day(s) cost a day's pay each`,
+          absRow.detail.absenceDeduction === byHand,
+          `${absRow.detail.absenceDeduction} vs ${byHand}`);
+      }
+
+      await call('DELETE', `/payroll/${ap._id || ap.id}`, { token });
+    }
+
+    /* put the setting back, so what follows sees the seeded configuration */
+    await call('PATCH', '/settings', { token, body: { payroll: rules } });
+
+    /* ---- the rental run, paid off the statement ---- */
+    const rental = await call('POST', '/payroll', { token, body: { month, kind: 'rental' } });
+    if (rental.status === 201) {
+      const rp = rental.json.data.payroll;
+      const workers = await col('rentalworkers').find({}).toArray();
+      let rbad = 0;
+      for (const row of rp.rows) {
+        const w = workers.find((x) => String(x._id) === String(row.worker));
+        const balance = Math.round((w.ledger || []).reduce((n, l) => n + l.amount, 0));
+        if (row.net !== balance || row.base !== balance) {
+          rbad += 1;
+          console.log(`      ${row.code}: net ${row.net} / base ${row.base} vs statement ${balance}`);
+        }
+      }
+      check(`every rental row equals that worker's own statement balance (${rp.rows.length} rows)`,
+        rbad === 0, `${rbad} wrong`);
+      check('a worker who is owed nothing is left out of the run',
+        rp.rows.every((r) => r.net !== 0));
+    } else {
+      check('a rental payroll can be generated', false,
+        `${rental.status} ${rental.json.code || ''}`);
+    }
+  }
+
+  /* ================================================================
+   * 4. PROJECT / EQUIPMENT COSTS
+   * ================================================================ */
+  section('equipment: what a machine has cost on site');
+
+  /*
+   * The seed leaves every machine still on site, so every cost comes out
+   * at nought and checking them proves nothing. One stay is opened and
+   * closed here over a known span, at a known rate, so there is a real
+   * figure to disagree with.
+   */
+  {
+    const machine = await col('equipment').findOne({ status: 'free' })
+      || await col('equipment').findOne({});
+    const site = await col('projects').findOne({});
+    if (machine && site) {
+      const from = time.addDays(today, -10);
+      const to = time.addDays(today, -4);
+      await call('POST', `/equipment/${machine._id}/release`, { token, body: { toKey: from } });
+      const a = await call('POST', `/equipment/${machine._id}/assign`,
+        { token, body: { projectId: String(site._id), fromKey: from } });
+      const rel = await call('POST', `/equipment/${machine._id}/release`,
+        { token, body: { toKey: to } });
+      check('a machine can be put on site and taken off again',
+        a.status < 400 && rel.status < 400,
+        `assign ${a.status} ${a.json.code || ''} / release ${rel.status} ${rel.json.code || ''}`);
+
+      const after = await col('equipment').findOne({ _id: machine._id });
+      const spell = (after.assignments || []).find((x) => x.fromKey === from && x.toKey === to);
+      if (spell) {
+        const days = time.daysBetween(from, to);
+        const got = (await call('GET', `/equipment/${machine._id}`, { token })).json.data;
+        check(`that stay is ${days} days at ${spell.dailyRate}/day`,
+          got.usage.cost >= days * (spell.dailyRate || 0),
+          `cost=${got.usage.cost} for ${days}×${spell.dailyRate}`);
+      }
+    }
+  }
+
+
+  const equipment = await col('equipment').find({}).toArray();
+  let ebad = 0;
+  let echecked = 0;
+  let closedSpells = 0;
+
+  for (const item of equipment) {
+    const got = (await call('GET', `/equipment/${item._id}`, { token })).json.data;
+    if (!got?.usage) continue;
+    echecked += 1;
+
+    /* only a finished stay has a cost — one still open has no end to
+       measure to, and counting it to today would invent money */
+    const closed = (item.assignments || []).filter((a) => a.toKey);
+    closedSpells += closed.length;
+
+    const days = closed.reduce((n, a) => n + time.daysBetween(a.fromKey, a.toKey), 0);
+    const cost = closed.reduce((n, a) => n + time.daysBetween(a.fromKey, a.toKey) * (a.dailyRate || 0), 0);
+
+    const wrong = [];
+    if (got.usage.stays !== (item.assignments || []).length) {
+      wrong.push(`stays ${got.usage.stays}≠${(item.assignments || []).length}`);
+    }
+    if (got.usage.daysOnSite !== days) wrong.push(`days ${got.usage.daysOnSite}≠${days}`);
+    if (got.usage.cost !== cost) wrong.push(`cost ${got.usage.cost}≠${cost}`);
+    if (wrong.length) { ebad += 1; console.log(`      ${item.code}: ${wrong.join(', ')}`); }
+  }
+
+  check(`equipment cost is days × the rate frozen on each stay (${echecked} items)`,
+    ebad === 0 && echecked > 0, ebad ? `${ebad} wrong` : 'no equipment came back at all');
+  check('and the data actually exercises it — finished stays exist to cost',
+    closedSpells > 0,
+    'every assignment is still open, so every cost is nought and this proves nothing');
+  console.log(`      ${echecked} items, ${closedSpells} finished stays between them`);
+
+  /* ================================================================
+   * 5. REPORT TOTALS — the footer against its own rows
+   * ================================================================ */
+  section('reports: every total is the sum of the rows beneath it');
+
+  const reports = req('src/config/reports');
+  const withTotals = Object.values(reports.CATALOG || reports.REPORTS || reports)
+    .filter((r) => r && r.key && Array.isArray(r.totals) && r.totals.length);
+
+  check('the catalog exposes reports that carry totals', withTotals.length > 0,
+    `found ${withTotals.length}`);
+
+  for (const r of withTotals) {
+    const run = await call('GET', `/reports/${r.key}`, { token });
+    if (run.status !== 200) {
+      check(`${r.key}: runs`, false, `${run.status} ${run.json.code || ''}`);
+      continue;
+    }
+    const d = run.json.data;
+    const list = d.rows || d.items || [];
+
+    /*
+     * A report row is a positional ARRAY, not an object — the columns say
+     * what each slot holds. So the figure to add up is found by locating
+     * the column, which is read back out of the response here rather than
+     * out of src/config/reports.js: a total that silently pointed at the
+     * wrong column would still agree with itself if both sides used the
+     * same index.
+     */
+    const columns = d.columns || [];
+    for (const field of r.totals) {
+      const at = columns.findIndex((c) => (c.key || c) === field);
+      if (at < 0) {
+        check(`${r.key}: the ${field} total names a real column`, false,
+          `columns: ${columns.map((c) => c.key || c).join(',')}`);
+        continue;
+      }
+      const summed = Math.round(list.reduce((n, row) => n + (Number(row[at]) || 0), 0) * 100) / 100;
+      const claimed = Math.round((Number(d.totals?.[field]) || 0) * 100) / 100;
+      check(`${r.key}: the ${field} total equals its ${list.length} rows`,
+        summed === claimed, `footer=${claimed} rows=${summed}`);
+      check(`${r.key}: and count matches the rows returned`, d.count === list.length,
+        `count=${d.count} rows=${list.length}`);
+    }
+  }
+
+  /* ================================================================
+   * 6. PROJECT COSTS — the five-way split per site
+   * ================================================================ */
+  section('project costs: each category recomputed per site');
+
+  /*
+   * Two months, not one. The seed puts every approved rental sheet and
+   * extras sheet in November, so running only the current month leaves
+   * three of the five categories at nought — they would agree with a
+   * recomputation that is also nought, and prove nothing. The exercised
+   * tally below is what makes that failure visible instead.
+   */
+  const exercised = { staff: 0, rental: 0, equipment: 0, safety: 0, extras: 0 };
+
+  for (const costMonth of ['2026-11', today.slice(0, 7)]) {
+  const cost = await call('GET', `/projects/costs?month=${costMonth}`, { token });
+  check(`${costMonth}: the costs endpoint answers`, cost.status === 200,
+    `${cost.status} ${cost.json.code || ''}`);
+
+  if (cost.status === 200) {
+    const c = cost.json.data;
+    const lastDay = new Date(Date.UTC(Number(costMonth.slice(0, 4)), Number(costMonth.slice(5, 7)), 0))
+      .getUTCDate();
+    const mFrom = `${costMonth}-01`;
+    const mTo = `${costMonth}-${String(lastDay).padStart(2, '0')}`;
+    eq(`${costMonth}: the window is the whole month`, c.fromKey === mFrom && c.toKey === mTo ? 1 : 0, 1,
+      `${c.fromKey}→${c.toKey} vs ${mFrom}→${mTo}`);
+
+    /* ---- recompute every category from the collections ---- */
+    const CATS = ['staff', 'rental', 'equipment', 'safety', 'extras'];
+    const mine = {};
+    const add = (site, cat, n) => {
+      const k = String(site || 'unassigned');
+      mine[k] = mine[k] || Object.fromEntries(CATS.map((x) => [x, 0]));
+      mine[k][cat] += n;
+    };
+
+    const users = await col('users').find({}).toArray();
+    const salaryOf = Object.fromEntries(users.map((u) => [String(u._id), u]));
+    const worked = await col('attendances').find({
+      dayKey: { $gte: mFrom, $lte: mTo },
+      status: { $in: ['present', 'late', 'early_out'] },
+    }).toArray();
+    for (const r of worked) {
+      const person = salaryOf[String(r.user)];
+      if (!person?.salary) continue;
+      add(r.project || person.projects?.[0] || null, 'staff', person.salary / 30);
+    }
+
+    const rsheets = await col('rentalsheets').find({
+      status: 'approved', fromKey: { $lte: mTo }, toKey: { $gte: mFrom },
+    }).toArray();
+    for (const sh of rsheets) {
+      for (const row of sh.rows || []) {
+        const d = (row.days || []).filter((x) => x >= mFrom && x <= mTo).length;
+        add(sh.project, 'rental', d * (row.dailyRate || 0));
+      }
+    }
+
+    const eq2 = await col('equipment').find({}).toArray();
+    for (const item of eq2) {
+      for (const a of item.assignments || []) {
+        const start = a.fromKey > mFrom ? a.fromKey : mFrom;
+        const end = (a.toKey && a.toKey < mTo) ? a.toKey : mTo;
+        if (start > end) continue;
+        add(a.project, 'equipment', time.daysBetween(start, end) * (a.dailyRate || 0));
+      }
+    }
+
+    const sitems = await col('safetyitems').find({}).toArray();
+    const priceOf = Object.fromEntries(sitems.map((i) => [String(i._id), i.price || 0]));
+    const sissues = await col('safetyissues').find({
+      issuedKey: { $gte: mFrom, $lte: mTo },
+    }).toArray();
+    for (const i of sissues) add(i.project, 'safety', (i.quantity || 1) * (priceOf[String(i.item)] || 0));
+
+    const esheets = await col('extras').find({
+      status: 'approved', dayKey: { $gte: mFrom, $lte: mTo },
+    }).toArray();
+    for (const sh of esheets) {
+      for (const row of sh.rows || []) add(sh.project, 'extras', row.amount || 0);
+    }
+
+    /* ---- hold the API against it, site by site ---- */
+    let cbad = 0;
+    for (const row of c.projects) {
+      const want = mine[String(row.id)] || Object.fromEntries(CATS.map((x) => [x, 0]));
+      const wrong = [];
+      for (const cat of CATS) {
+        if (row.breakdown[cat] !== Math.round(want[cat])) {
+          wrong.push(`${cat} ${row.breakdown[cat]}≠${Math.round(want[cat])}`);
+        }
+      }
+      if (wrong.length) { cbad += 1; console.log(`      ${row.name}: ${wrong.join(', ')}`); }
+    }
+    check(`${costMonth}: every site's five categories are right (${c.projects.length} sites)`, cbad === 0, `${cbad} wrong`);
+
+    /* ---- the invariants the screen depends on ---- */
+    CATS.forEach((k) => { exercised[k] += c.totals[k]; });
+
+    check(`${costMonth}: each site total is its own five parts`,
+      c.projects.every((r) => r.total === CATS.reduce((n, k) => n + r.breakdown[k], 0)));
+    check(`${costMonth}: the headline equals the sites plus anything filed against no site`,
+      c.total === c.projects.reduce((n, r) => n + r.total, 0) + (c.unassigned?.total || 0),
+      `${c.total} vs ${c.projects.reduce((n, r) => n + r.total, 0)} + ${c.unassigned?.total || 0}`);
+    check(`${costMonth}: and the headline equals the five category totals`,
+      c.total === CATS.reduce((n, k) => n + c.totals[k], 0));
+    for (const cat of CATS) {
+      const acrossSites = c.projects.reduce((n, r) => n + r.breakdown[cat], 0)
+        + (c.unassigned?.breakdown[cat] || 0);
+      eq(`${costMonth}: the ${cat} card equals that column across every site`, c.totals[cat], acrossSites);
+    }
+    check(`${costMonth}: the sites come back biggest first`,
+      c.projects.every((r, i) => i === 0 || c.projects[i - 1].total >= r.total));
+    check(`${costMonth}: every percentage is a whole number between 0 and 100`,
+      Object.values(c.share).every((v) => Number.isInteger(v) && v >= 0 && v <= 100),
+      JSON.stringify(c.share));
+    console.log(`      ${costMonth}: ${c.total} total over ${c.projects.length} sites — `
+      + CATS.map((k) => `${k} ${c.totals[k]} (${c.share[k]}%)`).join(', '));
+
+    /* ---- one site on its own must match its row in the full list ---- */
+    const one = c.projects[0];
+    if (one) {
+      const solo = await call('GET', `/projects/costs?month=${costMonth}&projectId=${one.id}`, { token });
+      const row = solo.json.data?.projects?.[0];
+      check(`${costMonth}: asking for one site gives the same figures as the full list`,
+        row && row.total === one.total
+          && CATS.every((k) => row.breakdown[k] === one.breakdown[k]),
+        `${row?.total} vs ${one.total}`);
+    }
+
+  }
+  }
+
+  /* the point of running two months: nothing above is allowed to be
+     vacuously true because its category had no money in it */
+  for (const cat of Object.keys(exercised)) {
+    check(`${cat} was actually exercised — a category stuck at nought proves nothing`,
+      exercised[cat] > 0, `${cat} totalled 0 across both months`);
+  }
+
+  const bad = await call('GET', '/projects/costs?month=2026-13', { token });
+  check('a month that does not exist is refused',
+    bad.status === 400 && bad.json.code === 'BAD_MONTH', `${bad.status} ${bad.json.code}`);
+
+  /* ---- done ---- */
+  server.close();
+  await mongoose.disconnect();
+  await mongod.stop();
+
+  if (fails.length) {
+    console.log('\n--- what disagreed ---');
+    fails.forEach((f) => console.log(`  ${f}`));
+  }
+  console.log(`\n================  ${pass} agreed, ${fail} disagreed  ================`);
+  process.exit(fail ? 1 : 0);
+}
+
+main().catch((e) => { console.error('NUMBERS RUN CRASHED:', e); process.exit(1); });

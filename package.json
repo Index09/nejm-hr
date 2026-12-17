@@ -24,7 +24,8 @@
     "docker:seed": "docker compose run --rm seed",
     "docker:mongo": "docker compose exec mongo mongosh -u \"$MONGO_ROOT_USERNAME\" -p --authenticationDatabase admin",
     "migrate:audit-retention": "node scripts/set-audit-retention.js",
-    "conn": "bash scripts/connection-string.sh"
+    "conn": "bash scripts/connection-string.sh",
+    "numbers": "node tests/numbers.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
