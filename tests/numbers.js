@@ -780,6 +780,59 @@ async function main() {
     await Project.deleteMany({ name: /^موقع اختبار / });
   }
 
+  /* ================================================================
+   * 8. ONE SITE COMES BACK WITH ITS MEN
+   * ================================================================ */
+  section('a site carries its own people');
+
+  {
+    const site = await col('projects').findOne({});
+    const got = (await call('GET', `/projects/${site._id}`, { token })).json.data;
+
+    const onSite = await col('users')
+      .find({ projects: site._id }).sort({ name: 1 }).toArray();
+    const activeOnSite = onSite.filter((u) => u.status !== 'suspended').length;
+
+    check('the site comes back with a users block', Boolean(got.users?.items), JSON.stringify(Object.keys(got)));
+    eq('every man assigned to it is there', got.users.items.length, onSite.length);
+    eq('and the count says so', got.users.total, onSite.length);
+    eq('employeeCount still counts only the active ones', got.stats.employeeCount, activeOnSite);
+    check('which is not the same number, and both are labelled',
+      got.users.total >= got.stats.employeeCount);
+    check('nothing was cut', got.users.truncated === false);
+
+    check('they come back by name, as the list draws them',
+      got.users.items.every((u, i) => i === 0 || got.users.items[i - 1].name.localeCompare(u.name, 'ar') <= 0),
+      got.users.items.map((u) => u.name).join(' | '));
+
+    const first = got.users.items[0];
+    check('each man carries what a site screen shows',
+      ['code', 'name', 'jobTitle', 'role', 'status'].every((k) => k in first),
+      Object.keys(first).join(','));
+    check('the password never rides along', !('password' in first));
+    check('the avatar is a url or nothing, not an object',
+      first.avatar === null || typeof first.avatar === 'string', JSON.stringify(first.avatar));
+    check('and today is on each row, or null when he has no record',
+      got.users.items.every((u) => u.today === null || typeof u.today.status === 'string'));
+
+    /* whoever is in today must match the attendance rows, not a guess */
+    const todays = await col('attendances')
+      .find({ project: site._id, dayKey: today }).toArray();
+    const withToday = got.users.items.filter((u) => u.today);
+    eq('the men with a record today are exactly the rows on file',
+      withToday.length, todays.filter((r) => onSite.some((u) => String(u._id) === String(r.user))).length);
+
+    const present = await col('attendances').countDocuments({
+      project: site._id, dayKey: today, 'checkIn.at': { $ne: null },
+    });
+    eq('todayPresent still counts the men who actually punched', got.stats.todayPresent, present);
+
+    const missing = await call('GET', '/projects/6b0000000000000000000000', { token });
+    check('a site that does not exist is still a clean 404',
+      missing.status === 404 && missing.json.code === 'PROJECT_NOT_FOUND',
+      `${missing.status} ${missing.json.code}`);
+  }
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();

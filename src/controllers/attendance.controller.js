@@ -42,7 +42,8 @@ function buildFilter(query) {
     if (query.to) filter.dayKey.$lte = query.to;
   }
 
-  if (query.project) filter.project = query.project;
+  const project = query.projectId || query.project;
+  if (project) filter.project = project;
   if (user) filter.user = user;
   if (query.status) filter.status = { $in: String(query.status).split(',') };
   if (query.source) filter.source = { $in: String(query.source).split(',') };
@@ -58,7 +59,45 @@ function buildFilter(query) {
  * user, status and source filters. Always 20 rows per page.
  */
 /* Anything that narrows the list to something other than a single day. */
-const NARROWING = ['userId', 'user', 'source', 'status', 'project', 'late', 'open'];
+const NARROWING = ['userId', 'user', 'source', 'status', 'project', 'projectId',
+  'late', 'open', 'search', 'q', 'query', 'keyword'];
+
+/**
+ * Turns what somebody typed into a filter on the attendance rows.
+ *
+ * The words people search attendance by — a name, a code, an account
+ * number, a job title, a site — are not ON the attendance row. They live
+ * on the man and on the site it points at, so the men and sites that match
+ * are looked up first and the rows are filtered by those ids.
+ *
+ * Returns null when nothing was typed, and MATCH_NOTHING when something
+ * was typed and matched nobody. Those two have to stay apart: collapsing
+ * them hands back the unfiltered list for a search that found nothing,
+ * which reads as 'here is everything' instead of 'no such man'.
+ */
+const MATCH_NOTHING = { _id: null };
+
+async function searchFilter(query) {
+  const typed = term(query);
+  if (!typed) return null;
+  const matcher = rx(typed);
+
+  const [people, sites] = await Promise.all([
+    User.find({
+      $or: [
+        { name: matcher }, { nameEn: matcher }, { code: matcher },
+        { accountNumber: matcher }, { jobTitle: matcher }, { department: matcher },
+      ],
+    }).select('_id').lean(),
+    Project.find({ $or: [{ name: matcher }, { nameEn: matcher }] }).select('_id').lean(),
+  ]);
+
+  const or = [];
+  if (people.length) or.push({ user: { $in: people.map((u) => u._id) } });
+  if (sites.length) or.push({ project: { $in: sites.map((s) => s._id) } });
+  if (!or.length) return MATCH_NOTHING;
+  return or.length === 1 ? or[0] : { $or: or };
+}
 
 exports.list = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
@@ -79,6 +118,13 @@ exports.list = asyncHandler(async (req, res) => {
    */
   const narrowed = NARROWING.some((k) => req.query[k] !== undefined && req.query[k] !== '');
   if (!filter.dayKey && !narrowed) filter.dayKey = time.dayKey();
+
+  /* the typed words, resolved to the men and sites they name */
+  const search = await searchFilter(req.query);
+  /* $and, not Object.assign: a search that matched only SITES carries its
+     own `project` clause, and merging that over an explicit ?project=
+     would widen the very filter the caller set. Anded, both must hold. */
+  if (search) filter.$and = [...(filter.$and || []), search];
 
   const result = await paginateQuery(Attendance, filter, {
     page,
@@ -121,6 +167,8 @@ exports.list = asyncHandler(async (req, res) => {
     dayKey: applied,
     from: filter.dayKey?.$gte || null,
     to: filter.dayKey?.$lte || null,
+    search: term(req.query),
+    project: filter.project ? String(filter.project) : null,
     scope: applied ? 'day' : (filter.dayKey ? 'range' : 'all'),
     source: req.query.source ? String(req.query.source).split(',') : null,
     corrected: result.items.filter((r) => r.correctionCount > 0).length,

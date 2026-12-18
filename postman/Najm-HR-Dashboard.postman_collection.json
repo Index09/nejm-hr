@@ -2025,7 +2025,7 @@
                 "{{projectId}}"
               ]
             },
-            "description": "With its head-count and how many are present today."
+            "description": "One site, with its people.\n\n`users.items` is every man assigned to it, by name, each carrying his `today` — status, in and out, late minutes — or null when he has no record today. Fetching the site and the list apart meant two round trips and a moment where the header said 30 employees over an empty list.\n\nTwo counts, deliberately different and both labelled: `stats.employeeCount` is the ACTIVE men, `users.total` is everybody including the suspended.\n\nCapped at 200. Past that `users.truncated` is true and the list is cut — page the rest through GET /projects/:id/employees."
           },
           "response": []
         },
