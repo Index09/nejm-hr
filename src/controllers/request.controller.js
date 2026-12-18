@@ -26,7 +26,33 @@ const POPULATE = [
  * leave" is the question people actually have, and searching a code
  * like LV-2026-0001 answers it only for whoever already knows it.
  */
-async function buildFilter(query) {
+/**
+ * Requests this person has already put their name to.
+ *
+ * A signature is final — once it is given there is nothing further to do,
+ * and the row sitting in the list afterwards is a thing to read past every
+ * time. So anything carrying their name in `steps.actedBy` drops out.
+ *
+ * This is NOT the same as "not waiting on me". A chain can name the same
+ * role twice, and after signing the first slot the request comes straight
+ * back round to them at the second — the one case where a man is asked to
+ * approve his own approval. Keyed on who ACTED rather than on who is
+ * waited for, that cannot happen.
+ *
+ * $and, never a spread: waitingFor is ALSO keyed on `steps`, so merging the
+ * two objects drops one of them on the floor — and the one that loses is
+ * whichever was written first. That turns the inbox into every pending
+ * request in the company, silently, with a 200 on it.
+ */
+const andNotActedOn = (filter, user) => ({
+  ...filter,
+  $and: [
+    ...(filter.$and || []),
+    { steps: { $not: { $elemMatch: { actedBy: user.id || user._id } } } },
+  ],
+});
+
+async function buildFilter(query, user) {
   const filter = {};
   if (query.type) filter.type = { $in: String(query.type).split(',') };
   if (query.status) filter.status = { $in: String(query.status).split(',') };
@@ -49,6 +75,11 @@ async function buildFilter(query) {
       ...(ids.length ? [{ requester: { $in: ids } }, { subjects: { $in: ids } }] : []),
     ];
   }
+
+  /* Default ON: the list is a queue of things to deal with, and a request
+     already signed is not one. `?acted=true` brings them back for anyone
+     auditing what they themselves approved. */
+  if (user && query.acted !== 'true') return andNotActedOn(filter, user);
   return filter;
 }
 
@@ -56,7 +87,7 @@ async function buildFilter(query) {
 exports.list = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
 
-  const result = await paginateQuery(Request, await buildFilter(req.query), {
+  const result = await paginateQuery(Request, await buildFilter(req.query, req.user), {
     page,
     sort: { createdAt: -1 },
     populate: POPULATE,
@@ -81,7 +112,9 @@ exports.list = asyncHandler(async (req, res) => {
  */
 exports.inbox = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
-  const filter = Request.waitingFor(req.user);
+  /* the same exclusion, or a chain naming one role twice would hand the
+     request back to the man who just signed it */
+  const filter = andNotActedOn(Request.waitingFor(req.user), req.user);
   if (req.query.type) filter.type = { $in: String(req.query.type).split(',') };
 
   const result = await paginateQuery(Request, filter, {
@@ -95,7 +128,11 @@ exports.inbox = asyncHandler(async (req, res) => {
 
 /** GET /requests/inbox/count — the sidebar badge. */
 exports.inboxCount = asyncHandler(async (req, res) => {
-  const pending = await Request.countDocuments(Request.waitingFor(req.user));
+  /* the badge counts exactly what the inbox lists — a number that does not
+     match the screen under it is worse than no badge */
+  const pending = await Request.countDocuments(
+    andNotActedOn(Request.waitingFor(req.user), req.user)
+  );
   return ok(res, { pending });
 });
 

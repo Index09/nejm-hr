@@ -655,10 +655,16 @@
                 {
                   "key": "page",
                   "value": "1"
+                },
+                {
+                  "key": "acted",
+                  "value": "true",
+                  "description": "Bring back the ones you have already signed. Off by default.",
+                  "disabled": true
                 }
               ]
             },
-            "description": "The admin view across all eleven types. `meta.byType` holds the per-type, per-status counts the tab strip shows.\n\n`type`: `manual` · `correction` · `leave` · `device` · `other` · `extra` · `safety` · `rental` · `stop` · `appoint` · `clearance`. Comma-separate to combine."
+            "description": "The admin view across all eleven types. `meta.byType` holds the per-type, per-status counts the tab strip shows.\n\n`type`: `manual` · `correction` · `leave` · `device` · `other` · `extra` · `safety` · `rental` · `stop` · `appoint` · `clearance`. Comma-separate to combine.\n\n**A request you have signed does not come back.**\n\nAnything carrying your name in `steps.actedBy` is left out. A signature is final, so the row afterwards is only something to read past.\n\nThis is not the same as \"not waiting on me\": a chain can name one role twice, and keyed on who is WAITED FOR, signing the first slot hands the request straight back at the second. Keyed on who ACTED, it cannot.\n\n`?acted=true` brings them back, for auditing what you approved."
           },
           "response": []
         },
@@ -1539,6 +1545,12 @@
               ],
               "query": [
                 {
+                  "key": "search",
+                  "value": "",
+                  "description": "Name, code, account number, job title, department or site name. Punctuation is searched for, not executed.",
+                  "disabled": true
+                },
+                {
                   "key": "dayKey",
                   "value": "2026-12-01"
                 },
@@ -1571,10 +1583,16 @@
                   "value": "correction",
                   "disabled": true,
                   "description": "app | manual | correction | admin. comma-separate for more than one"
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "description": "One site. Same as ?project=.",
+                  "disabled": true
                 }
               ]
             },
-            "description": "The actual attendance documents — one per person per work day.\n\n> `dayKey` and `from`/`to` are alternatives, not a pair — send one day or a range. `userId` narrows it to one person."
+            "description": "The actual attendance documents — one per person per work day.\n\n> `dayKey` and `from`/`to` are alternatives, not a pair — send one day or a range. `userId` narrows it to one person.\n\n**Search, date and site.**\n\n`search` (or `q`) matches the MAN — name, nameEn, code, account number, job title, department — or the SITE by name. Those words are not on the attendance row, so the men and sites that match are resolved first and the rows filtered by their ids.\n\nA search that matches nobody returns nobody, never the unfiltered list.\n\nA search is ANDed with the other filters, so ?projectId= is never widened by it.\n\nDate: `dayKey` for one day, or `from`/`to` for a range. With no date and no other narrowing the list defaults to TODAY; searching counts as narrowing, so a search looks across every day. `meta.scope` says which you got — day, range or all."
           },
           "response": [],
           "event": [
@@ -1605,6 +1623,12 @@
               ],
               "query": [
                 {
+                  "key": "search",
+                  "value": "",
+                  "description": "Name, code, account number, job title, department or site name. Punctuation is searched for, not executed.",
+                  "disabled": true
+                },
+                {
                   "key": "source",
                   "value": "correction",
                   "description": "app | manual | correction | admin, comma-separated"
@@ -1627,10 +1651,16 @@
                   "key": "userId",
                   "value": "{{userId}}",
                   "disabled": true
+                },
+                {
+                  "key": "projectId",
+                  "value": "{{projectId}}",
+                  "description": "One site. Same as ?project=.",
+                  "disabled": true
                 }
               ]
             },
-            "description": "Every row that was corrected, across all days.\n\nWith no `dayKey`, `from` or `to`, a filtered list is **not** pinned to\ntoday — `/attendance` on its own still means the board, but asking for\na kind gives you all of them. `meta.scope` says which you got:\n`day`, `range` or `all`.\n\nEach row carries `correction` — who changed it, when, why, and the\nbefore/after — plus `correctionCount`. The full history stays on\n`GET /attendance/:id`."
+            "description": "Every row that was corrected, across all days.\n\nWith no `dayKey`, `from` or `to`, a filtered list is **not** pinned to\ntoday — `/attendance` on its own still means the board, but asking for\na kind gives you all of them. `meta.scope` says which you got:\n`day`, `range` or `all`.\n\nEach row carries `correction` — who changed it, when, why, and the\nbefore/after — plus `correctionCount`. The full history stays on\n`GET /attendance/:id`.\n\n**Search, date and site.**\n\n`search` (or `q`) matches the MAN — name, nameEn, code, account number, job title, department — or the SITE by name. Those words are not on the attendance row, so the men and sites that match are resolved first and the rows filtered by their ids.\n\nA search that matches nobody returns nobody, never the unfiltered list.\n\nA search is ANDed with the other filters, so ?projectId= is never widened by it.\n\nDate: `dayKey` for one day, or `from`/`to` for a range. With no date and no other narrowing the list defaults to TODAY; searching counts as narrowing, so a search looks across every day. `meta.scope` says which you got — day, range or all."
           },
           "response": []
         },

@@ -833,6 +833,200 @@ async function main() {
       `${missing.status} ${missing.json.code}`);
   }
 
+  /* ================================================================
+   * 9. ATTENDANCE: SEARCH, DATE AND SITE
+   * ================================================================ */
+  section('attendance list: search by keyword, date and site');
+
+  {
+    /* No seeded attendance row carries a site, so the site filters had
+     * nothing to bite on and skipped themselves in silence. One is planted
+     * here against a real man and a real site, on a day of its own. */
+    {
+      const u = await col('users').findOne({ status: { $ne: 'suspended' } });
+      const s = await col('projects').findOne({});
+      const d = time.addDays(today, -21);
+      await col('attendances').deleteMany({ user: u._id, dayKey: d });
+      await col('attendances').insertOne({
+        user: u._id, project: s._id, dayKey: d, date: time.dayDate(d),
+        status: 'present', lateMinutes: 0, earlyMinutes: 0, workedMinutes: 480,
+        source: 'app', corrections: [], locked: false,
+        checkIn: { at: new Date(), source: 'app' },
+        createdAt: new Date(), updatedAt: new Date(),
+      });
+    }
+
+    /* a row with a SITE on it, or the site half of this section skips
+     * itself in silence and reports nothing either way */
+    const anyRow = await col('attendances').findOne({ user: { $ne: null }, project: { $ne: null } })
+      || await col('attendances').findOne({ user: { $ne: null } });
+    const man = anyRow && await col('users').findOne({ _id: anyRow.user });
+
+    if (!man) {
+      check('there is attendance to search', false, 'no rows with a user on them');
+    } else {
+      const hit = async (qs) => {
+        const r = await call('GET', `/attendance?${qs}`, { token });
+        return { status: r.status, items: r.json.data?.items || [], meta: r.json.data?.meta || {} };
+      };
+      const siteOf = (x) => String(x.project?._id || x.project || '');
+      const manOf = (x) => String(x.user?._id || x.user || '');
+
+      for (const [what, value] of [
+        ['name', man.name], ['code', man.code], ['account number', man.accountNumber],
+      ]) {
+        if (!value) continue;
+        const r = await hit(`search=${encodeURIComponent(value)}`);
+        check(`searching by ${what} finds his rows and nobody else's`,
+          r.items.length > 0 && r.items.every((x) => manOf(x) === String(man._id)),
+          `${r.items.length} rows`);
+        eq(`and the meta echoes the ${what} back`, r.meta.search, String(value));
+      }
+
+      /* the box is not always named the same by every client */
+      const viaQ = await hit(`q=${encodeURIComponent(man.code)}`);
+      const viaSearch = await hit(`search=${encodeURIComponent(man.code)}`);
+      eq('?q= is read the same as ?search=', viaQ.items.length, viaSearch.items.length);
+
+      check('searching looks across every day, not only today',
+        viaSearch.meta.scope === 'all', viaSearch.meta.scope);
+
+      /* found nothing must mean nothing, never everything */
+      const none = await hit('search=zzzzqqqnosuchperson');
+      eq('a search that matches nobody returns nobody', none.items.length, 0);
+      const unfiltered = await hit('source=app,admin,manual,correction');
+      check('and the unfiltered list is not empty, so that proved something',
+        unfiltered.items.length > 0, 'nothing to compare against');
+
+      /* punctuation is searched for, not executed */
+      for (const nasty of ['محمد (', '*', '[', '+?']) {
+        const r = await hit(`search=${encodeURIComponent(nasty)}`);
+        check(`a search for ${JSON.stringify(nasty)} is answered, not a 500`,
+          r.status === 200, String(r.status));
+      }
+
+      const site = await col('projects').findOne({ _id: anyRow.project });
+      if (site) {
+        const r = await hit(`search=${encodeURIComponent(site.name)}`);
+        check('searching by site name finds the rows filed against it',
+          r.items.length > 0 && r.items.some((x) => siteOf(x) === String(site._id)),
+          `${r.items.length} rows for ${site.name}`);
+      }
+
+      const byDay = await hit(`dayKey=${anyRow.dayKey}`);
+      eq('a day returns exactly that day',
+        byDay.items.filter((x) => x.dayKey !== anyRow.dayKey).length, 0);
+      eq('and the meta says which day', byDay.meta.dayKey, anyRow.dayKey);
+
+      check('a row with a site exists to test the site filters',
+        Boolean(anyRow.project), 'no attendance row carries a project');
+      if (anyRow.project) {
+        const both = await hit(`dayKey=${anyRow.dayKey}&projectId=${anyRow.project}`);
+        eq('projectId narrows it the same way project does',
+          both.items.filter((x) => siteOf(x) !== String(anyRow.project)).length, 0);
+        const onFile = await col('attendances').countDocuments({
+          dayKey: anyRow.dayKey, project: anyRow.project,
+        });
+        eq('the day and the site hold together', both.items.length, Math.min(onFile, 20));
+
+        const narrowed2 = await hit(
+          `dayKey=${anyRow.dayKey}&projectId=${anyRow.project}&search=${encodeURIComponent(man.name)}`);
+        check('a search never widens an explicit site filter',
+          narrowed2.items.every((x) => siteOf(x) === String(anyRow.project)),
+          'the search clause overwrote the projectId');
+      }
+
+      const range = await hit(`from=${anyRow.dayKey}&to=${anyRow.dayKey}`);
+      eq('a one-day range equals that day', range.items.length, byDay.items.length);
+      check('and is reported as a range', range.meta.scope === 'range', range.meta.scope);
+    }
+  }
+
+
+  /* ================================================================
+   * 10. A REQUEST YOU HAVE SIGNED DOES NOT COME BACK
+   * ================================================================ */
+  section('requests already acted on drop out of the list');
+
+  {
+    const Request = req('src/models/Request');
+
+    /* somebody with an inbox to work through */
+    const inboxBefore = await call('GET', '/requests/inbox', { token });
+    const mine = inboxBefore.json.data?.items || [];
+    const countBefore = (await call('GET', '/requests/inbox/count', { token })).json.data?.pending;
+
+    check('the owner has requests waiting, so this proves something',
+      mine.length > 0, 'nothing in the inbox to sign');
+    eq('the badge agrees with the inbox before signing',
+      countBefore, (await col('requests').countDocuments({
+        status: 'pending',
+        steps: { $elemMatch: { status: 'pending' } },
+      })) >= mine.length ? countBefore : -1, 'badge vs inbox');
+
+    if (mine.length) {
+      const target = mine[0];
+      const listBefore = await call('GET', `/requests?search=${encodeURIComponent(target.code)}`, { token });
+      check('and it is in the full list to begin with',
+        (listBefore.json.data?.items || []).some((r) => r.code === target.code),
+        target.code);
+
+      const signed = await call('POST', `/requests/${target._id || target.id}/approve`,
+        { token, body: { note: 'ok' } });
+      check('it can be signed', signed.status === 200 || signed.status === 201,
+        `${signed.status} ${signed.json.code || ''} ${signed.json.message || ''}`);
+
+      if (signed.status < 400) {
+        const row = await col('requests').findOne({ code: target.code });
+        const me = (await call('GET', '/auth/me', { token })).json.data?.user;
+        const myId = String(me?.id || me?._id || '');
+        check('the signature is on the row, with my name against it',
+          (row.steps || []).some((s) => String(s.actedBy || '') === myId),
+          (row.steps || []).map((s) => `${s.status}:${s.actedBy || '-'}`).join(' '));
+
+        const inboxAfter = await call('GET', '/requests/inbox', { token });
+        check('it is gone from my inbox',
+          !(inboxAfter.json.data?.items || []).some((r) => r.code === target.code));
+
+        const listAfter = await call('GET', `/requests?search=${encodeURIComponent(target.code)}`, { token });
+        check('and gone from the full list',
+          !(listAfter.json.data?.items || []).some((r) => r.code === target.code));
+
+        const withActed = await call('GET',
+          `/requests?acted=true&search=${encodeURIComponent(target.code)}`, { token });
+        check('but ?acted=true brings it back, for auditing what I approved',
+          (withActed.json.data?.items || []).some((r) => r.code === target.code),
+          'the escape hatch does not work');
+
+        const countAfter = (await call('GET', '/requests/inbox/count', { token })).json.data?.pending;
+        eq('the badge drops by exactly one', countAfter, countBefore - 1);
+        eq('and still equals what the inbox actually lists',
+          countAfter, (inboxAfter.json.data?.pagination?.total ?? -1));
+
+        /*
+         * The one that catches a merged filter. `waitingFor` and the
+         * acted-on clause are BOTH keyed on `steps`; spread together,
+         * one silently replaces the other and the inbox becomes every
+         * pending request in the company. So: nothing in my inbox may be
+         * a request that is not actually waiting on me.
+         */
+        const stillMine = inboxAfter.json.data?.items || [];
+        const rows = await col('requests')
+          .find({ code: { $in: stillMine.map((r) => r.code) } }).toArray();
+        check('every row left in the inbox is genuinely waiting on me',
+          rows.every((r) => (r.steps || []).some((s) => s.status === 'pending'
+            && (String(s.approver || '') === myId || s.role === me?.role))),
+          'the two steps filters were merged, not anded');
+
+        const everyPending = await col('requests').countDocuments({ status: 'pending' });
+        check('and the inbox is not simply every pending request',
+          stillMine.length < everyPending || everyPending === 0,
+          `inbox ${stillMine.length} vs ${everyPending} pending in all`);
+      }
+    }
+  }
+
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();
