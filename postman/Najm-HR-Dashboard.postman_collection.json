@@ -1592,7 +1592,7 @@
                 }
               ]
             },
-            "description": "The actual attendance documents — one per person per work day.\n\n> `dayKey` and `from`/`to` are alternatives, not a pair — send one day or a range. `userId` narrows it to one person.\n\n**Search, date and site.**\n\n`search` (or `q`) matches the MAN — name, nameEn, code, account number, job title, department — or the SITE by name. Those words are not on the attendance row, so the men and sites that match are resolved first and the rows filtered by their ids.\n\nA search that matches nobody returns nobody, never the unfiltered list.\n\nA search is ANDed with the other filters, so ?projectId= is never widened by it.\n\nDate: `dayKey` for one day, or `from`/`to` for a range. With no date and no other narrowing the list defaults to TODAY; searching counts as narrowing, so a search looks across every day. `meta.scope` says which you got — day, range or all."
+            "description": "The actual attendance documents — one per person per work day.\n\n> `dayKey` and `from`/`to` are alternatives, not a pair — send one day or a range. `userId` narrows it to one person.\n\n**Search, date and site.**\n\n`search` (or `q`) matches the MAN — name, nameEn, code, account number, job title, department — or the SITE by name. Those words are not on the attendance row, so the men and sites that match are resolved first and the rows filtered by their ids.\n\nA search that matches nobody returns nobody, never the unfiltered list.\n\nA search is ANDed with the other filters, so ?projectId= is never widened by it.\n\nDate: `dayKey` for one day, or `from`/`to` for a range. With no date and no other narrowing the list defaults to TODAY; searching counts as narrowing, so a search looks across every day. `meta.scope` says which you got — day, range or all.\n\n**`data.meta.stats` — the counters over the table.**\n\n`{ all, present, onTime, late, earlyOut, absent, leave, off, waiting, manual, corrected }`\n\nحاضر = `present` (counts late and early-out: a man who came in at 09:30 did not fail to come in). `onTime` is the stricter number. متأخر = `late`, غياب = `absent`, لم تبدأ فترتهم = `waiting`, إجازة = `leave`, يدوي = `manual`. الكل = `all`.\n\nEvery filter reaches them — day, range, project, search — so the tiles always describe the rows underneath.\n\n**Except `?status=`, deliberately.** The tabs are how you pick a status, so narrowing the counts by the one already picked would read 0 against every other tab the moment you leave الكل — and 0 looks exactly like \"nothing there\". `?status=absent` filters the ROWS; the TABS keep counting everything. `data.meta.statusFiltered` says whether one is on.\n\nOne $facet pass, computed in parallel with the page — no second request."
           },
           "response": [],
           "event": [
@@ -1660,7 +1660,7 @@
                 }
               ]
             },
-            "description": "Every row that was corrected, across all days.\n\nWith no `dayKey`, `from` or `to`, a filtered list is **not** pinned to\ntoday — `/attendance` on its own still means the board, but asking for\na kind gives you all of them. `meta.scope` says which you got:\n`day`, `range` or `all`.\n\nEach row carries `correction` — who changed it, when, why, and the\nbefore/after — plus `correctionCount`. The full history stays on\n`GET /attendance/:id`.\n\n**Search, date and site.**\n\n`search` (or `q`) matches the MAN — name, nameEn, code, account number, job title, department — or the SITE by name. Those words are not on the attendance row, so the men and sites that match are resolved first and the rows filtered by their ids.\n\nA search that matches nobody returns nobody, never the unfiltered list.\n\nA search is ANDed with the other filters, so ?projectId= is never widened by it.\n\nDate: `dayKey` for one day, or `from`/`to` for a range. With no date and no other narrowing the list defaults to TODAY; searching counts as narrowing, so a search looks across every day. `meta.scope` says which you got — day, range or all."
+            "description": "Every row that was corrected, across all days.\n\nWith no `dayKey`, `from` or `to`, a filtered list is **not** pinned to\ntoday — `/attendance` on its own still means the board, but asking for\na kind gives you all of them. `meta.scope` says which you got:\n`day`, `range` or `all`.\n\nEach row carries `correction` — who changed it, when, why, and the\nbefore/after — plus `correctionCount`. The full history stays on\n`GET /attendance/:id`.\n\n**Search, date and site.**\n\n`search` (or `q`) matches the MAN — name, nameEn, code, account number, job title, department — or the SITE by name. Those words are not on the attendance row, so the men and sites that match are resolved first and the rows filtered by their ids.\n\nA search that matches nobody returns nobody, never the unfiltered list.\n\nA search is ANDed with the other filters, so ?projectId= is never widened by it.\n\nDate: `dayKey` for one day, or `from`/`to` for a range. With no date and no other narrowing the list defaults to TODAY; searching counts as narrowing, so a search looks across every day. `meta.scope` says which you got — day, range or all.\n\n**`data.meta.stats` — the counters over the table.**\n\n`{ all, present, onTime, late, earlyOut, absent, leave, off, waiting, manual, corrected }`\n\nحاضر = `present` (counts late and early-out: a man who came in at 09:30 did not fail to come in). `onTime` is the stricter number. متأخر = `late`, غياب = `absent`, لم تبدأ فترتهم = `waiting`, إجازة = `leave`, يدوي = `manual`. الكل = `all`.\n\nEvery filter reaches them — day, range, project, search — so the tiles always describe the rows underneath.\n\n**Except `?status=`, deliberately.** The tabs are how you pick a status, so narrowing the counts by the one already picked would read 0 against every other tab the moment you leave الكل — and 0 looks exactly like \"nothing there\". `?status=absent` filters the ROWS; the TABS keep counting everything. `data.meta.statusFiltered` says whether one is on.\n\nOne $facet pass, computed in parallel with the page — no second request."
           },
           "response": []
         },
@@ -4669,6 +4669,40 @@
             "description": "The order book for the «طلبات المهندسين» tab.\n\nAn order IS a request of type `safety`: an engineer asks for kit for named\nmen, it goes up the approval chain, and approving it issues the stock in\nthe same movement. There is no «approved but not yet collected» state in\nbetween, so this is a book to read, not a queue to work through.\n\nThe storekeeper filters to `approved` to print what went out and to whom;\nthe engineer filters to `pending` to see what he is still waiting on.\n\nRows come off the request payload rather than the issue log, because an\norder that was REFUSED still has rows worth reading and the issue log has\nnothing to say about one. `issued` is what actually left the shelf, and is\nnull until the order is approved.\n\n`meta.ready` and `meta.waiting` are the two tab badges."
           },
           "response": []
+        },
+        {
+          "name": "Issue directly — صرف مباشر",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "description": "Hands kit over NOW, with no approval chain. The ordinary route is POST /safety/orders, which raises a request and issues on the last signature; this is the storekeeper at the window with the man in front of him.\n\nShaped per MAN with his items nested, because that is the screen: pick people, then give each of them things.\n\n**Nothing goes out until every row checks out.** Ids, quantities, variants and total stock are all validated first — a run that issued three items then failed would leave stock gone with no record of why.\n\nStock is checked across the WHOLE issue, not line by line: two rows each asking for 3 of an item with 4 left both pass a per-line check, and the second fails after the first has already gone.\n\n`variant` is required when the item has `variantOptions` and must be one of them; sending one for an item with none is refused (NO_VARIANTS).\n\n`projectId` falls back to the man's first site. `issuedKey` defaults to today and cannot be in the future.\n\nBehind `safety:update`, not `safety:create` — an engineer may RAISE an order but not issue stock on his own signature.\n\nCodes: PERSON_REQUIRED · ITEMS_REQUIRED · PERSON_NOT_FOUND · ITEM_NOT_FOUND · BAD_QUANTITY · VARIANT_REQUIRED · BAD_VARIANT · NO_VARIANTS · OUT_OF_STOCK · BAD_DATE · FUTURE_DATE",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"direct\": true,\n  \"issuedKey\": \"2026-12-19\",\n  \"rows\": [\n    {\n      \"userId\": \"{{userId}}\",\n      \"projectId\": null,\n      \"items\": [\n        {\n          \"itemId\": \"{{safetyItemId}}\",\n          \"quantity\": 1,\n          \"variant\": \"42\"\n        }\n      ]\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/safety/issues",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "safety",
+                "issues"
+              ]
+            }
+          },
+          "response": []
         }
       ],
       "description": "What is on the shelf, what came in, what went out."
@@ -6505,6 +6539,11 @@
     },
     {
       "key": "lineId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "safetyItemId",
       "value": "",
       "type": "string"
     }

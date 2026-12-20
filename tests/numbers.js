@@ -1027,6 +1027,243 @@ async function main() {
   }
 
 
+  /* ================================================================
+   * 11. DIRECT SAFETY ISSUE — «صرف مباشر»
+   * ================================================================ */
+  section('safety: handing kit over directly, with no approval chain');
+
+  {
+    const SafetyItem = req('src/models/SafetyItem');
+    const sized = await col('safetyitems').findOne({ variantOptions: { $exists: true, $ne: [] } });
+    const plain = await col('safetyitems').findOne({ $or: [{ variantOptions: [] }, { variantOptions: null }] });
+    const man = await col('users').findOne({ status: { $ne: 'suspended' } });
+
+    check('there is a sized item and a plain one to test with',
+      Boolean(sized && plain && man),
+      `sized=${!!sized} plain=${!!plain} man=${!!man}`);
+
+    if (sized && plain && man) {
+      const stockOf = async (id) => (await col('safetyitems').findOne({ _id: id })).quantity;
+      await col('safetyitems').updateOne({ _id: sized._id }, { $set: { quantity: 50 } });
+      await col('safetyitems').updateOne({ _id: plain._id }, { $set: { quantity: 50 } });
+
+      const post = (body) => call('POST', '/safety/issues', { token, body });
+
+      /* ---- the body the web actually sends ---- */
+      const before = await stockOf(sized._id);
+      const good = await post({
+        direct: true,
+        issuedKey: today,
+        rows: [{
+          userId: String(man._id),
+          projectId: null,
+          items: [{ itemId: String(sized._id), quantity: 2, variant: sized.variantOptions[0] }],
+        }],
+      });
+      check('the documented body is accepted', good.status === 201,
+        `${good.status} ${good.json.code || ''} ${good.json.message || ''}`);
+      eq('it reports what went out', good.json.data?.issued, 1);
+
+      const after = await stockOf(sized._id);
+      eq('and the stock really came down', after, before - 2);
+
+      const logged = await col('safetyissues').findOne({ item: sized._id, user: man._id }, { sort: { _id: -1 } });
+      check('a row is written against the man, with the size on it',
+        logged && logged.variant === sized.variantOptions[0] && logged.quantity === 2,
+        JSON.stringify({ v: logged?.variant, q: logged?.quantity }));
+      eq('dated the day it was issued', logged?.issuedKey, today);
+      check('and it carries no request, because there was no approval',
+        !logged?.request, String(logged?.request));
+
+      /* ---- the variant rules ---- */
+      const noVariant = await post({
+        rows: [{ userId: String(man._id), items: [{ itemId: String(sized._id), quantity: 1 }] }],
+      });
+      check('a sized item cannot go out without a size',
+        noVariant.status === 400 && noVariant.json.code === 'VARIANT_REQUIRED',
+        `${noVariant.status} ${noVariant.json.code}`);
+
+      const badVariant = await post({
+        rows: [{ userId: String(man._id), items: [{ itemId: String(sized._id), quantity: 1, variant: '99' }] }],
+      });
+      check('a size the item does not come in is refused',
+        badVariant.status === 400 && badVariant.json.code === 'BAD_VARIANT',
+        `${badVariant.status} ${badVariant.json.code}`);
+
+      const variantOnPlain = await post({
+        rows: [{ userId: String(man._id), items: [{ itemId: String(plain._id), quantity: 1, variant: '42' }] }],
+      });
+      check('and a size on an item that has none is refused too',
+        variantOnPlain.status === 400 && variantOnPlain.json.code === 'NO_VARIANTS',
+        `${variantOnPlain.status} ${variantOnPlain.json.code}`);
+
+      const plainOk = await post({
+        rows: [{ userId: String(man._id), items: [{ itemId: String(plain._id), quantity: 1 }] }],
+      });
+      check('an item with no variants goes out without one', plainOk.status === 201,
+        `${plainOk.status} ${plainOk.json.code || ''}`);
+
+      /* ---- quantities ---- */
+      for (const [label, q] of [['zero', 0], ['negative', -1], ['a fraction', 1.5]]) {
+        const r = await post({
+          rows: [{ userId: String(man._id), items: [{ itemId: String(plain._id), quantity: q }] }],
+        });
+        check(`a quantity of ${label} is refused`,
+          r.status === 400 && r.json.code === 'BAD_QUANTITY', `${r.status} ${r.json.code}`);
+      }
+
+      /* ---- stock is checked across the WHOLE issue ----
+         two rows of 3 against 4 in stock: per-line both pass, and the
+         second fails at the counter after the first has already gone */
+      await col('safetyitems').updateOne({ _id: plain._id }, { $set: { quantity: 4 } });
+      const stockBefore = await stockOf(plain._id);
+      const twoRows = await post({
+        rows: [
+          { userId: String(man._id), items: [{ itemId: String(plain._id), quantity: 3 }] },
+          { userId: String(man._id), items: [{ itemId: String(plain._id), quantity: 3 }] },
+        ],
+      });
+      check('two rows that together exceed the stock are refused',
+        twoRows.status === 409 && twoRows.json.code === 'OUT_OF_STOCK',
+        `${twoRows.status} ${twoRows.json.code}`);
+      eq('and nothing went out — not even the first row', await stockOf(plain._id), stockBefore);
+
+      /* ---- a bad id must not leave half an issue behind ---- */
+      const half = await post({
+        rows: [
+          { userId: String(man._id), items: [{ itemId: String(plain._id), quantity: 1 }] },
+          { userId: String(man._id), items: [{ itemId: '6b0000000000000000000000', quantity: 1 }] },
+        ],
+      });
+      check('an unknown item is refused', half.status === 400 && half.json.code === 'ITEM_NOT_FOUND',
+        `${half.status} ${half.json.code}`);
+      eq('and the good row did not go out either', await stockOf(plain._id), stockBefore);
+
+      /* ---- dates and people ---- */
+      const future = await post({
+        issuedKey: time.addDays(today, 3),
+        rows: [{ userId: String(man._id), items: [{ itemId: String(plain._id), quantity: 1 }] }],
+      });
+      check('kit cannot be issued on a day that has not happened',
+        future.status === 400 && future.json.code === 'FUTURE_DATE', `${future.status} ${future.json.code}`);
+
+      const noOne = await post({ rows: [{ items: [{ itemId: String(plain._id), quantity: 1 }] }] });
+      check('a row with nobody on it is refused',
+        noOne.status === 400 && noOne.json.code === 'PERSON_REQUIRED', `${noOne.status} ${noOne.json.code}`);
+
+      const noItems = await post({ rows: [{ userId: String(man._id), items: [] }] });
+      check('a man with no items is refused',
+        noItems.status === 400 && noItems.json.code === 'ITEMS_REQUIRED', `${noItems.status} ${noItems.json.code}`);
+
+      const ghost = await post({
+        rows: [{ userId: '6b0000000000000000000000', items: [{ itemId: String(plain._id), quantity: 1 }] }],
+      });
+      check('a man who does not exist is refused',
+        ghost.status === 400 && ghost.json.code === 'PERSON_NOT_FOUND', `${ghost.status} ${ghost.json.code}`);
+
+      /* ---- it shows up where the screen reads it ---- */
+      const listed = await call('GET', `/safety/issues?from=${today}&to=${today}`, { token });
+      check('the issue appears in the issue log',
+        (listed.json.data?.items || []).some((r) => String(r.item?._id || r.item) === String(sized._id)),
+        `${listed.status}`);
+    }
+  }
+
+
+  /* ================================================================
+   * 12. THE COUNTERS OVER THE ATTENDANCE TABLE
+   * ================================================================ */
+  section('attendance stats come back with the list, and obey the filters');
+
+  {
+    const day = await col('attendances').findOne({}, { sort: { dayKey: -1 } });
+    const key = day?.dayKey || today;
+    const rowsThatDay = await col('attendances').find({ dayKey: key }).toArray();
+
+    const list = await call('GET', `/attendance?dayKey=${key}`, { token });
+    const stats = list.json.data?.meta?.stats;
+    check('the list carries stats', Boolean(stats), JSON.stringify(list.json.data?.meta?.stats));
+
+    if (stats) {
+      /* recomputed longhand from the raw rows */
+      const of = (s) => rowsThatDay.filter((r) => r.status === s).length;
+      const src = (s) => rowsThatDay.filter((r) => r.source === s).length;
+
+      eq('all', stats.all, rowsThatDay.length);
+      eq('حاضر — present counts late and early-out too',
+        stats.present, of('present') + of('late') + of('early_out'));
+      eq('onTime is the stricter number', stats.onTime, of('present'));
+      eq('متأخر', stats.late, of('late'));
+      eq('غياب', stats.absent, of('absent'));
+      eq('إجازة', stats.leave, of('leave'));
+      eq('لم تبدأ فترتهم', stats.waiting, of('waiting'));
+      eq('يدوي', stats.manual, src('manual') + src('admin'));
+      eq('off', stats.off, of('off'));
+      eq('earlyOut', stats.earlyOut, of('early_out'));
+
+      check('every tile is a whole number, never undefined',
+        Object.values(stats).every((v) => Number.isInteger(v)),
+        JSON.stringify(stats));
+      eq('and the tiles add up to all',
+        stats.onTime + stats.late + stats.earlyOut + stats.absent
+          + stats.leave + stats.off + stats.waiting,
+        stats.all);
+
+      /* ---- the filters must reach the stats ---- */
+      const site = await col('projects').findOne({});
+      const onSite = rowsThatDay.filter((r) => String(r.project || '') === String(site._id));
+      const bySite = await call('GET', `/attendance?dayKey=${key}&projectId=${site._id}`, { token });
+      eq('a site filter reaches the stats, not just the rows',
+        bySite.json.data?.meta?.stats?.all, onSite.length);
+      check('and the rows agree with the stats',
+        (bySite.json.data?.pagination?.total ?? -1) === onSite.length,
+        `rows=${bySite.json.data?.pagination?.total} stats=${bySite.json.data?.meta?.stats?.all}`);
+
+      const otherDay = await call('GET', `/attendance?dayKey=2000-01-01`, { token });
+      eq('a day with nothing in it reports zeros, not yesterday\'s numbers',
+        otherDay.json.data?.meta?.stats?.all, 0);
+      eq('and every tile with it', otherDay.json.data?.meta?.stats?.present, 0);
+
+      /*
+       * The one that matters for the tabs. Picking a status must narrow
+       * the ROWS and leave the TABS alone — otherwise every other tab
+       * reads 0 the moment you leave الكل, and 0 on a tab looks exactly
+       * like "nothing there", so nobody clicks back.
+       */
+      const absentOnly = await call('GET', `/attendance?dayKey=${key}&status=absent`, { token });
+      eq('picking a status narrows the rows',
+        absentOnly.json.data?.pagination?.total, of('absent'));
+      eq('but the tabs still show every status',
+        absentOnly.json.data?.meta?.stats?.all, rowsThatDay.length);
+      eq('حضور is still counted while غياب is selected',
+        absentOnly.json.data?.meta?.stats?.present, of('present') + of('late') + of('early_out'));
+      check('and the response says a status filter is on',
+        absentOnly.json.data?.meta?.statusFiltered === true,
+        String(absentOnly.json.data?.meta?.statusFiltered));
+
+      check('with no status picked it says so',
+        list.json.data?.meta?.statusFiltered === false,
+        String(list.json.data?.meta?.statusFiltered));
+
+      /* ---- search reaches them too ---- */
+      const man = await col('users').findOne({ _id: rowsThatDay[0]?.user });
+      if (man) {
+        const byName = await call('GET',
+          `/attendance?dayKey=${key}&search=${encodeURIComponent(man.code)}`, { token });
+        const his = rowsThatDay.filter((r) => String(r.user) === String(man._id)).length;
+        eq('a keyword search reaches the stats', byName.json.data?.meta?.stats?.all, his);
+      }
+
+      /* ---- it agrees with the endpoint that already answered this ---- */
+      const summary = await call('GET', `/attendance/summary?dayKey=${key}`, { token });
+      const s = summary.json.data;
+      for (const k of ['late', 'absent', 'leave', 'waiting', 'manual', 'onTime']) {
+        eq(`stats.${k} agrees with /attendance/summary`, stats[k], s?.[k]);
+      }
+    }
+  }
+
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();

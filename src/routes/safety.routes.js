@@ -39,6 +39,22 @@ router.post(
   controller.createOrder
 );
 router.get('/orders', permit('safety:view'), controller.orders);
+/*
+ * «صرف مباشر» — hands kit over now, with no approval chain.
+ *
+ * Behind 'safety:update', not 'safety:create': raising an ORDER asks somebody
+ * else to approve it, which is why an engineer may do it. Issuing moves real
+ * stock on one signature, so it sits with the same right that lets a man
+ * adjust the shelf count — safety:update. An engineer has view and create
+ * only, and still has to raise an order.
+ */
+router.post(
+  '/issues',
+  permit('safety:update'),
+  validate({ rows: { required: true, type: 'array', min: 1 } }),
+  controller.createIssue
+);
+
 router.get('/issues', permit('safety:view'), controller.issues);
 router.get('/check', permit('safety:view'), controller.check);
 

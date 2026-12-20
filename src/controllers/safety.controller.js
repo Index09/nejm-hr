@@ -15,11 +15,13 @@ const approval = require('../utils/approval');
 const safety = require('../utils/safety');
 const time = require('../utils/time');
 const audit = require('../utils/audit');
+const notify = require('../utils/notify');
 const {
   CODE_PREFIX,
   SHIPMENT_STATUS,
   REQUEST_TYPE,
   REQUEST_STATUS,
+  NOTIFICATION_TYPE,
 } = require('../config/constants');
 
 /* ==================================================================
@@ -337,6 +339,194 @@ exports.orders = asyncHandler(async (req, res) => {
 });
 
 /** GET /safety/issues — the issue log; `?userId=` is one man's record. */
+
+/**
+ * POST /safety/issues — «صرف مباشر»
+ *
+ * Hands kit over NOW, with no approval chain behind it. The ordinary route
+ * is POST /safety/orders, which raises a request and issues the stock on the
+ * last signature; this is the storekeeper standing at the window with the man
+ * in front of him, and it is deliberately a different permission.
+ *
+ * body: {
+ *   direct: true,
+ *   issuedKey: '2026-12-19',
+ *   rows: [{ userId | workerId, projectId, items: [{ itemId, quantity, variant }] }]
+ * }
+ *
+ * Shaped per MAN, with his items nested, because that is the screen: pick
+ * people, then give each of them things. The order route is a flat list of
+ * one-item lines, and flattening this one to match would make the client
+ * repeat the man on every row and lose which items went together.
+ *
+ * Nothing is handed out until every row has been checked. A run that issued
+ * three items and then failed on a bad id would leave stock already gone with
+ * no record of why, and no way to tell from the error what did happen.
+ */
+exports.createIssue = asyncHandler(async (req, res) => {
+  const at = String(req.body.issuedKey || time.dayKey()).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(at)) {
+    throw ApiError.badRequest('issuedKey must be YYYY-MM-DD', 'BAD_DATE');
+  }
+  if (at > time.dayKey()) {
+    throw ApiError.badRequest('Kit cannot be issued on a day that has not happened', 'FUTURE_DATE');
+  }
+
+  /* ---- check everything first ---- */
+  const planned = [];
+  for (const row of req.body.rows) {
+    if (!row.userId && !row.workerId) {
+      throw ApiError.badRequest('Every row needs a userId or a workerId', 'PERSON_REQUIRED');
+    }
+    if (!Array.isArray(row.items) || !row.items.length) {
+      throw ApiError.badRequest('Every row needs at least one item', 'ITEMS_REQUIRED');
+    }
+
+    /* eslint-disable no-await-in-loop */
+    const who = row.userId
+      ? await User.findById(row.userId).select('name projects').lean()
+      : await RentalWorker.findById(row.workerId).select('name project').lean();
+    if (!who) throw ApiError.badRequest('A person on this issue does not exist', 'PERSON_NOT_FOUND');
+
+    /* the site he is on, unless one was named */
+    const project = row.projectId || who.projects?.[0] || who.project || null;
+
+    for (const line of row.items) {
+      const item = await SafetyItem.findById(line.itemId);
+      if (!item) throw ApiError.badRequest('An item on this issue does not exist', 'ITEM_NOT_FOUND');
+
+      const quantity = Number(line.quantity ?? 1);
+      if (!Number.isInteger(quantity) || quantity < 1) {
+        throw ApiError.badRequest(
+          `${item.name}: quantity must be a whole number of at least 1`,
+          'BAD_QUANTITY'
+        );
+      }
+
+      /*
+       * A variant is checked against the item's OWN list rather than taken
+       * on trust. A boot issued as size '45' when the item only knows 40-42
+       * is a row nobody can act on later — the store has no such pair, and
+       * the log says it went out.
+       */
+      const variant = line.variant === undefined || line.variant === null || line.variant === ''
+        ? null
+        : String(line.variant);
+      const options = item.variantOptions || [];
+      if (options.length && !variant) {
+        throw ApiError.badRequest(
+          `${item.name}: ${item.variantLabel || 'variant'} is required (${options.join(', ')})`,
+          'VARIANT_REQUIRED'
+        );
+      }
+      if (variant && options.length && !options.includes(variant)) {
+        throw ApiError.badRequest(
+          `${item.name}: ${variant} is not one of ${options.join(', ')}`,
+          'BAD_VARIANT'
+        );
+      }
+      if (variant && !options.length) {
+        throw ApiError.badRequest(
+          `${item.name} has no variants, so none can be sent`,
+          'NO_VARIANTS'
+        );
+      }
+
+      planned.push({ who, row, item, quantity, variant, project });
+    }
+    /* eslint-enable no-await-in-loop */
+  }
+
+  /*
+   * Stock is checked across the whole issue, not line by line. Two rows each
+   * asking for 3 of an item with 4 left both pass a per-line check and the
+   * second one fails at the counter — after the first has already gone out.
+   */
+  const needed = new Map();
+  for (const p of planned) {
+    const key = String(p.item._id);
+    needed.set(key, (needed.get(key) || 0) + p.quantity);
+  }
+  const short = [];
+  for (const p of planned) {
+    const key = String(p.item._id);
+    if (!needed.has(key)) continue;
+    const want = needed.get(key);
+    needed.delete(key);
+    if (p.item.quantity < want) {
+      short.push({ item: p.item.name, wanted: want, available: p.item.quantity });
+    }
+  }
+  if (short.length) {
+    throw ApiError.conflict(
+      short.map((s) => `${s.item}: ${s.wanted} asked for, ${s.available} in stock`).join('؛ '),
+      'OUT_OF_STOCK',
+      short.map((s) => ({ field: s.item, message: `${s.available} left` }))
+    );
+  }
+
+  /* ---- hand it over ---- */
+  const results = [];
+  const warnings = [];
+  for (const p of planned) {
+    /* eslint-disable-next-line no-await-in-loop */
+    const out = await safety.issue({
+      item: p.item,
+      who: p.row.userId
+        ? { user: p.row.userId, name: p.who.name }
+        : { worker: p.row.workerId, name: p.who.name },
+      variant: p.variant,
+      quantity: p.quantity,
+      at,
+      project: p.project,
+      by: req.user.id,
+    });
+    results.push({ ...out, to: p.who.name });
+
+    if (out.earlyReissue) {
+      warnings.push({
+        name: p.who.name,
+        item: p.item.name,
+        earlyReissue: true,
+      });
+    }
+    if (out.low) warnings.push({ item: p.item.name, lowStock: true, remaining: out.remaining });
+
+    if (out.issued && p.row.userId) {
+      /* The kit is in his hands by the time this runs. A push that fails
+         must not turn a completed issue into a 500 with no receipt — the
+         stock has already moved and the log is already written. */
+      try {
+        notify.push(p.row.userId, {
+          type: NOTIFICATION_TYPE.SAFETY,
+          title: 'تم صرف مهمات سلامة لك',
+          body: `${p.variant ? `${p.item.name} (${p.variant})` : p.item.name} — ${at}`,
+          entity: 'SafetyIssue',
+          entityId: out.issueId,
+        });
+      } catch (e) {
+        console.error('[safety] notify failed:', e.message);
+      }
+    }
+  }
+
+  const issued = results.filter((r) => r.issued).length;
+
+  audit.log(req, {
+    action: 'safety.issue.direct',
+    entity: 'SafetyIssue',
+    summary: `صرف مباشر — ${issued} صنف إلى ${new Set(planned.map((p) => p.who.name)).size} شخص`,
+  });
+
+  return created(res, {
+    issuedKey: at,
+    issued,
+    people: new Set(planned.map((p) => String(p.row.userId || p.row.workerId))).size,
+    rows: results,
+    warnings,
+  }, issued ? 'تم الصرف' : 'لم يُصرف شيء');
+});
+
 exports.issues = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
   const filter = {};

@@ -99,6 +99,70 @@ async function searchFilter(query) {
   return or.length === 1 ? or[0] : { $or: or };
 }
 
+/**
+ * The counters over the table — حاضر / متأخر / غياب / لم تبدأ فترتهم / إجازة —
+ * and the number on each tab.
+ *
+ * Computed from the SAME filter the list ran on, so the day, the site and the
+ * typed words all count. A tile that ignored the filter would say 9 present
+ * while the table under it showed one site's three men, and the man reading
+ * it has no way to tell which number is answering his question.
+ *
+ * But NOT the status filter, deliberately. The tabs are how you pick a
+ * status, so narrowing the counts by the one already picked would show 0
+ * against every other tab the moment you left الكل — and 0 on a tab is
+ * indistinguishable from "nothing there", so nobody would click back.
+ * `?status=absent` therefore filters the ROWS and leaves the TABS alone.
+ *
+ * One pass over the rows, not one query per tile: $facet counts by status
+ * and by source together, and six counters that each re-ran the same match
+ * would make the list six times the work for numbers nobody paged through.
+ */
+async function listStats(filter) {
+  const { status, ...rest } = filter;
+
+  const [facet] = await Attendance.aggregate([
+    { $match: rest },
+    {
+      $facet: {
+        byStatus: [{ $group: { _id: '$status', n: { $sum: 1 } } }],
+        bySource: [{ $group: { _id: '$source', n: { $sum: 1 } } }],
+        all: [{ $count: 'n' }],
+      },
+    },
+  ]);
+
+  const n = (rows, key) => rows.find((r) => r._id === key)?.n || 0;
+  const byStatus = facet?.byStatus || [];
+  const bySource = facet?.bySource || [];
+
+  return {
+    /* the الكل tab: every row the filter allows, whatever its status */
+    all: facet?.all?.[0]?.n || 0,
+
+    /*
+     * حضور counts the men who turned up, late or gone early included — the
+     * tab sits opposite غياب, and a man who came in at 09:30 did not fail
+     * to come in. `onTime` is there for whoever wants the stricter number.
+     */
+    present:
+      n(byStatus, ATTENDANCE_STATUS.PRESENT) +
+      n(byStatus, ATTENDANCE_STATUS.LATE) +
+      n(byStatus, ATTENDANCE_STATUS.EARLY_OUT),
+    onTime: n(byStatus, ATTENDANCE_STATUS.PRESENT),
+    late: n(byStatus, ATTENDANCE_STATUS.LATE),
+    earlyOut: n(byStatus, ATTENDANCE_STATUS.EARLY_OUT),
+    absent: n(byStatus, ATTENDANCE_STATUS.ABSENT),
+    leave: n(byStatus, ATTENDANCE_STATUS.LEAVE),
+    off: n(byStatus, ATTENDANCE_STATUS.OFF),
+    waiting: n(byStatus, ATTENDANCE_STATUS.WAITING),
+
+    manual: n(bySource, ATTENDANCE_SOURCE.MANUAL) + n(bySource, ATTENDANCE_SOURCE.ADMIN),
+    corrected: n(bySource, ATTENDANCE_SOURCE.CORRECTION),
+  };
+}
+
+
 exports.list = asyncHandler(async (req, res) => {
   const { page } = getPage(req);
   const filter = buildFilter(req.query);
@@ -126,11 +190,16 @@ exports.list = asyncHandler(async (req, res) => {
      would widen the very filter the caller set. Anded, both must hold. */
   if (search) filter.$and = [...(filter.$and || []), search];
 
-  const result = await paginateQuery(Attendance, filter, {
-    page,
-    sort: { dayKey: -1, 'checkIn.at': 1 },
-    populate: POPULATE,
-  });
+  /* both read the same filter, so they go together rather than one after
+     the other — the stats are not a second request the screen waits on */
+  const [result, stats] = await Promise.all([
+    paginateQuery(Attendance, filter, {
+      page,
+      sort: { dayKey: -1, 'checkIn.at': 1 },
+      populate: POPULATE,
+    }),
+    listStats(filter),
+  ]);
 
   /*
    * A corrected row without the correction on it is half an answer: the
@@ -172,6 +241,11 @@ exports.list = asyncHandler(async (req, res) => {
     scope: applied ? 'day' : (filter.dayKey ? 'range' : 'all'),
     source: req.query.source ? String(req.query.source).split(',') : null,
     corrected: result.items.filter((r) => r.correctionCount > 0).length,
+
+    /* the tiles and the tab numbers, filtered the same way the rows were
+       — except by status, which is what the tabs themselves pick */
+    stats,
+    statusFiltered: Boolean(filter.status),
   });
 });
 
