@@ -1,3 +1,5 @@
+const { Types } = require('mongoose');
+
 /* ------------------------------------------------------------------
  * Free-text search, done the same way everywhere.
  *
@@ -56,4 +58,45 @@ function textFilter(query, fields) {
   return { $or: fields.map((field) => ({ [field]: matcher })) };
 }
 
-module.exports = { term, rx, textFilter, SPECIAL };
+
+/* ------------------------------------------------------------------
+ * An id from the query string, as Mongo will actually compare it.
+ *
+ * `Model.find({ project: '68f0…' })` works, because Mongoose reads the
+ * schema and casts the string to an ObjectId for you. `Model.aggregate`
+ * does NOT — a pipeline is sent as written, and a string never equals an
+ * ObjectId, so the stage matches nothing.
+ *
+ * That is a silent wrong answer, not an error: the ROWS come back right
+ * from find() and the COUNTS over them come back as zeros from the same
+ * filter, and the screen shows a table of nine men above six tiles
+ * reading 0. Anything that may reach an aggregate casts here first.
+ *
+ * An unparseable id matches nothing rather than throwing. `?projectId=x`
+ * is a bad request, not a 500, and returning an empty page says so more
+ * usefully than a stack trace.
+ * ------------------------------------------------------------------ */
+/*
+ * An unparseable id becomes a filter that matches nothing, rather than a
+ * sentinel each caller has to remember to handle. A symbol would be the
+ * tidier type and the worse design: forget the guard at one call site and
+ * it reaches Mongoose as a value it cannot cast, which is a 500.
+ *
+ * null is NOT the way to say "nothing" either — `{ project: null }` matches
+ * every row that HAS no project, which on this data is most of them. The
+ * empty $in matches nothing at all, in find() and in aggregate() alike.
+ */
+const MATCH_NONE = { $in: [] };
+
+function toId(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (value instanceof Types.ObjectId) return value;
+  const s = String(value);
+  /* isValid() alone says yes to any 12-character string, so round-trip it:
+     "abcdefghijkl" is "valid" and is not the id anybody typed */
+  return Types.ObjectId.isValid(s) && String(new Types.ObjectId(s)) === s
+    ? new Types.ObjectId(s)
+    : MATCH_NONE;
+}
+
+module.exports = { term, rx, textFilter, toId, MATCH_NONE, SPECIAL };

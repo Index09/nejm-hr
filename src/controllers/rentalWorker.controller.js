@@ -6,7 +6,7 @@ const Request = require('../models/Request');
 
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
-const { textFilter } = require('../utils/search');
+const { textFilter, toId } = require('../utils/search');
 const { ok, created, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const { nextCode } = require('../utils/code');
@@ -257,7 +257,9 @@ exports.statements = asyncHandler(async (req, res) => {
 
   const filter = {};
   if (req.query.status) filter.status = req.query.status;
-  if (req.query.project) filter.project = req.query.project;
+  /* cast: this filter feeds the ledger totals aggregate, which does not
+     cast ids for you — see toId in utils/search */
+  if (req.query.project) filter.project = toId(req.query.project);
   /* the search box says «اسم العامل أو الكود أو الإقامة» — and job and
      supplier too, since they cost nothing and are what people also type */
   const search = textFilter(req.query, ['name', 'nameEn', 'code', 'iqama', 'job', 'supplier']);

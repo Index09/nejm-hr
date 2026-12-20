@@ -1264,6 +1264,143 @@ async function main() {
   }
 
 
+  /* ================================================================
+   * 13. THE SITE FILTER REACHES THE COUNTERS
+   * ================================================================ */
+  section('attendance: filtering by site narrows the tiles, not just the rows');
+
+  {
+    /*
+     * This plants rows on PURPOSE. The seed puts no site on any attendance
+     * row, so the site assertions in section 12 compared 0 against 0 and
+     * passed while proving nothing — the exact shape of a vacuous test.
+     * Here two sites get different numbers of men on one fresh day, so a
+     * filter that does nothing and a filter that works cannot agree.
+     */
+    const sites = await col('projects').find({}).limit(2).toArray();
+    const men = await col('users').find({ status: { $ne: 'suspended' } }).limit(5).toArray();
+    const d = time.addDays(today, -40);
+    await col('attendances').deleteMany({ dayKey: d });
+
+    const plant = async (user, site, status) => col('attendances').insertOne({
+      user: user._id, project: site._id, dayKey: d, date: time.dayDate(d),
+      status, lateMinutes: status === 'late' ? 15 : 0, earlyMinutes: 0,
+      workedMinutes: 480, source: 'app', corrections: [], locked: false,
+      checkIn: { at: new Date(), source: 'app' },
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+
+    /* site A: 3 men (2 present, 1 late).  site B: 1 man, absent. */
+    await plant(men[0], sites[0], 'present');
+    await plant(men[1], sites[0], 'present');
+    await plant(men[2], sites[0], 'late');
+    await plant(men[3], sites[1], 'absent');
+
+    check('two different sites, with different numbers on each',
+      sites.length === 2 && men.length >= 4, `sites=${sites.length} men=${men.length}`);
+
+    const all = await call('GET', `/attendance?dayKey=${d}`, { token });
+    eq('the day holds all four rows', all.json.data?.meta?.stats?.all, 4);
+
+    /* ---- the one that was silently broken ---- */
+    const a = await call('GET', `/attendance?dayKey=${d}&projectId=${sites[0]._id}`, { token });
+    eq('site A — the ROWS narrow', a.json.data?.pagination?.total, 3);
+    eq('site A — and the TILES narrow with them', a.json.data?.meta?.stats?.all, 3);
+    eq('site A — present', a.json.data?.meta?.stats?.present, 3);
+    eq('site A — late', a.json.data?.meta?.stats?.late, 1);
+    eq('site A — onTime', a.json.data?.meta?.stats?.onTime, 2);
+    eq('site A — absent', a.json.data?.meta?.stats?.absent, 0);
+
+    const b = await call('GET', `/attendance?dayKey=${d}&projectId=${sites[1]._id}`, { token });
+    eq('site B — the rows', b.json.data?.pagination?.total, 1);
+    eq('site B — the tiles', b.json.data?.meta?.stats?.all, 1);
+    eq('site B — absent', b.json.data?.meta?.stats?.absent, 1);
+    eq('site B — present', b.json.data?.meta?.stats?.present, 0);
+
+    check('the two sites do not report the same numbers',
+      a.json.data?.meta?.stats?.all !== b.json.data?.meta?.stats?.all,
+      'a filter that does nothing would make these equal');
+
+    /* `?project=` as well as `?projectId=` — both spellings are read */
+    const alt = await call('GET', `/attendance?dayKey=${d}&project=${sites[0]._id}`, { token });
+    eq('?project= works the same as ?projectId=', alt.json.data?.meta?.stats?.all, 3);
+
+    /* ---- /attendance/summary had the same bug ---- */
+    const sum = await call('GET', `/attendance/summary?dayKey=${d}&projectId=${sites[0]._id}`, { token });
+    eq('/summary narrows by site too', sum.json.data?.late, 1);
+    eq('and agrees with the list tiles', sum.json.data?.onTime, a.json.data?.meta?.stats?.onTime);
+
+    /* ---- a junk id must match nothing, not everything ---- */
+    const junk = await call('GET', `/attendance?dayKey=${d}&projectId=not-an-id`, { token });
+    check('an unparseable site id does not 500',
+      junk.status === 200, `${junk.status} ${junk.json.code || ''}`);
+    eq('and matches nothing rather than every site',
+      junk.json.data?.meta?.stats?.all, 0);
+
+    /* ---- the user filter was cast by the same change ---- */
+    const byMan = await call('GET', `/attendance?dayKey=${d}&userId=${men[0]._id}`, { token });
+    eq('a user filter narrows the tiles too', byMan.json.data?.meta?.stats?.all, 1);
+  }
+
+
+  /* ================================================================
+   * 14. THE SAME CAST, IN THE OTHER LISTS THAT COUNT OVER A FILTER
+   * ================================================================ */
+  section('site filters reach the counters on the other lists too');
+
+  {
+    const site = await col('projects').findOne({});
+    const onSite = await col('users').countDocuments({ projects: site._id });
+    const everyone = await col('users').countDocuments({});
+
+    check('there are men on this site, and not all of them, so this proves something',
+      onSite > 0 && onSite < everyone, `${onSite} of ${everyone}`);
+
+    const u = await call('GET', `/users?project=${site._id}`, { token });
+    const c = u.json.data?.meta?.counters;
+    eq('employees: the rows narrow by site', u.json.data?.pagination?.total, onSite);
+    check('employees: counters come back', Boolean(c), JSON.stringify(u.json.data?.meta));
+
+    if (c) {
+      eq('employees: counters.total matches the rows', c.total, onSite);
+      /*
+       * total is the row count; the three statuses are the aggregate. If the
+       * aggregate silently matched nothing they would be 0 while total read 7
+       * — so these two must agree, and that is the assertion that bites.
+       */
+      eq('employees: the statuses add up to the total',
+        c.active + c.onLeave + c.suspended, onSite);
+      check('employees: and they are not simply every employee',
+        c.active + c.onLeave + c.suspended < everyone,
+        `${c.active + c.onLeave + c.suspended} vs ${everyone} in all`);
+    }
+
+    /* the rental statements list, whose totals are an aggregate over the
+       same filter — /:id/ledger is per worker, this is the list */
+    const all = await call('GET', '/rental-workers/statements', { token });
+    const bySite = await call('GET', `/rental-workers/statements?project=${site._id}`, { token });
+    check('rental statements: a site filter is accepted',
+      bySite.status === 200, `${bySite.status} ${bySite.json.code || ''}`);
+    if (bySite.status === 200 && all.status === 200) {
+      const workersOnSite = await col('rentalworkers').countDocuments({ project: site._id });
+      eq('rental statements: the rows narrow by site',
+        bySite.json.data?.pagination?.total, workersOnSite);
+      const keys = ['totalDue','totalDues','totalExtras','totalSpent','totalMovements'];
+      const m = bySite.json.data?.meta || {};
+      check('rental statements: every total is a number, not null',
+        keys.every((k) => typeof m[k] === 'number'),
+        JSON.stringify(Object.fromEntries(keys.map((k) => [k, m[k]]))));
+    }
+
+    /* a junk id matches nothing rather than every site */
+    const junk = await call('GET', '/users?project=not-an-id', { token });
+    check('employees: an unparseable site id does not 500',
+      junk.status === 200, `${junk.status}`);
+    eq('employees: and matches nothing rather than everyone',
+      junk.json.data?.pagination?.total, 0);
+  }
+
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();

@@ -13,6 +13,7 @@ const audit = require('../utils/audit');
 const fieldRules = require('../utils/fieldRules');
 const env = require('../config/env');
 const { USER_FIELDS, FIELD_GROUPS } = require('../config/userFields');
+const { toId } = require('../utils/search');
 const {
   CODE_PREFIX,
   USER_STATUS,
@@ -52,8 +53,10 @@ function buildFilter(query) {
 
   if (query.role) filter.role = { $in: String(query.role).split(',') };
   if (query.status) filter.status = { $in: String(query.status).split(',') };
-  if (query.project) filter.projects = query.project;
-  if (query.shift) filter.shift = query.shift;
+  /* cast: this filter feeds the status counters aggregate below, and
+     aggregates don't cast ids — see toId in utils/search */
+  if (query.project) filter.projects = toId(query.project);
+  if (query.shift) filter.shift = toId(query.shift);
   if (query.department) filter.department = query.department;
   if (query.payType) filter.payType = query.payType;
   if (query.noShift === 'true') filter.shift = { $exists: false };

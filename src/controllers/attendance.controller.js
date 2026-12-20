@@ -3,7 +3,7 @@ const User = require('../models/User');
 const Project = require('../models/Project');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
-const { term, rx } = require('../utils/search');
+const { term, rx, toId } = require('../utils/search');
 const { ok, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
 const engine = require('../utils/attendanceEngine');
@@ -43,12 +43,15 @@ function buildFilter(query) {
   }
 
   const project = query.projectId || query.project;
-  if (project) filter.project = project;
-  if (user) filter.user = user;
+  /* cast: this filter also feeds aggregates, which do NOT cast for you
+     — see toId in utils/search for what that costs when it is skipped */
+  if (project) filter.project = toId(project);
+  if (user) filter.user = toId(user);
   if (query.status) filter.status = { $in: String(query.status).split(',') };
   if (query.source) filter.source = { $in: String(query.source).split(',') };
   if (query.late === 'true') filter.lateMinutes = { $gt: 0 };
   if (query.open === 'true') filter['checkOut.at'] = null;
+
 
   return filter;
 }
