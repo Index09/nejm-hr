@@ -28,7 +28,20 @@ module.exports = {
        * of the processes themselves it sits inside the 5 GB the compose
        * file gives this container, leaving Mongo its own.
        */
-      node_args: '--max-old-space-size=768',
+      /*
+       * --max-http-header-size: Node defaults to 16 KB of request headers
+       * and answers 431 above it. Cloudflare allows 32 KB, so the ORIGIN
+       * was the stricter of the two: a request Cloudflare happily forwards
+       * — once it has added CF-Connecting-IP, CF-Ray, CF-Visitor, cdn-loop
+       * and the rest — can land here over the limit and be refused.
+       *
+       * Node rejects it in the HTTP parser, BEFORE Express exists, so no
+       * middleware, route or error handler ever sees it. That is why it
+       * hit every endpoint at once and why nothing was in the app log.
+       *
+       * Matching Cloudflare means the edge is now the one that decides.
+       */
+      node_args: '--max-old-space-size=768 --max-http-header-size=32768',
 
       /* a worker that climbs past this is leaking; it is replaced, one at
          a time, and the other three carry the traffic meanwhile */

@@ -4,8 +4,8 @@
   "description": "HR system API for an engineering & construction company (dashboard + mobile)",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
+    "start": "node --max-http-header-size=32768 src/server.js",
+    "dev": "node --watch --max-http-header-size=32768 src/server.js",
     "seed": "node src/seed/index.js",
     "seed:fresh": "node src/seed/index.js --fresh",
     "smoke": "node tests/smoke.js",
