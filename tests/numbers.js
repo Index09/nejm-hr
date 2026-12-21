@@ -1401,6 +1401,126 @@ async function main() {
   }
 
 
+  /* ================================================================
+   * 15. MOVING A RENTAL WORKER TO ANOTHER SITE
+   * ================================================================ */
+  section('rental worker: changing his site, and what must not follow him');
+
+  {
+    const sites = await col('projects').find({}).limit(2).toArray();
+    const worker = await col('rentalworkers').findOne({});
+    const home = sites.find((s) => String(s._id) !== String(worker.project)) || sites[1];
+    const started = String(worker.project);
+
+    const move = (body) => call('PATCH', `/rental-workers/${worker._id}`, { token, body });
+
+    /* ---- both spellings reach it ---- */
+    const byProjectId = await move({ projectId: String(home._id) });
+    eq('projectId moves him — the spelling create uses', byProjectId.status, 200);
+    eq('and the response says where he went',
+      byProjectId.json.data?.moved?.to?.id, String(home._id));
+    eq('and where he came from',
+      byProjectId.json.data?.moved?.from?.id, started);
+    const nowOn = await col('rentalworkers').findOne({ _id: worker._id });
+    eq('the record really moved', String(nowOn.project), String(home._id));
+
+    const byProject = await move({ project: started });
+    eq('project moves him too — the spelling this route already took', byProject.status, 200);
+    eq('back where he started',
+      String((await col('rentalworkers').findOne({ _id: worker._id })).project), started);
+
+    /* ---- a move that should be refused ---- */
+    const ghost = await move({ projectId: '6b0000000000000000000000' });
+    check('a site that does not exist is refused',
+      ghost.status === 400 && ghost.json.code === 'PROJECT_NOT_FOUND',
+      `${ghost.status} ${ghost.json.code}`);
+    const junk = await move({ projectId: 'not-an-id' });
+    check('an unparseable id is refused, not a 500',
+      junk.status === 400 && junk.json.code === 'PROJECT_NOT_FOUND',
+      `${junk.status} ${junk.json.code}`);
+    const cleared = await move({ projectId: null });
+    check('and he cannot be left on no site at all',
+      cleared.status === 400 && cleared.json.code === 'PROJECT_REQUIRED',
+      `${cleared.status} ${cleared.json.code}`);
+    eq('none of those moved him',
+      String((await col('rentalworkers').findOne({ _id: worker._id })).project), started);
+
+    /* an edit that is not a move says so */
+    const rename = await move({ job: 'حداد' });
+    check('an edit with no site in it is not reported as a move',
+      rename.status === 200 && rename.json.data?.moved === null,
+      JSON.stringify(rename.json.data?.moved));
+
+    /*
+     * ================================================================
+     * The one that matters: money already spent must NOT follow him.
+     *
+     * Every rental sheet carries its own `project`, so days claimed by
+     * the old site stay charged to the old site. If the cost report read
+     * the WORKER's current site instead, moving one man would silently
+     * rewrite last month's figures for two sites at once — and the only
+     * sign would be a total that used to be right.
+     * ================================================================
+     */
+    const month = `${today.slice(0, 7)}`;
+
+    /*
+     * Plant an APPROVED sheet for this man in the month under test, on the
+     * site he started on. The seed puts every approved rental sheet in
+     * November, so without this both sides of the comparison below are 0
+     * and the assertions agree however the code behaves.
+     */
+    await col('rentalsheets').deleteMany({ code: 'RA-MOVE-TEST' });
+    await col('rentalsheets').insertOne({
+      code: 'RA-MOVE-TEST',
+      project: new (require("mongoose").Types.ObjectId)(started),
+      fromKey: `${month}-02`,
+      toKey: `${month}-04`,
+      status: 'approved',
+      rows: [{
+        worker: worker._id,
+        days: [`${month}-02`, `${month}-03`, `${month}-04`],
+        dailyRate: 150,
+      }],
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+    const costBefore = await call('GET', `/projects/costs?month=${month}`, { token });
+    const rentalOf = (res, siteId) => {
+      const row = (res.json.data?.projects || []).find((p) => String(p.id) === String(siteId));
+      return row?.breakdown?.rental ?? 0;
+    };
+    const oldSiteBefore = rentalOf(costBefore, started);
+    const newSiteBefore = rentalOf(costBefore, home._id);
+
+    /* the two assertions below compare these numbers before and after the
+       move; if both are 0 they agree no matter what the code does, so say
+       out loud whether this test is exercising anything */
+    check('the month under test actually has rental cost on it',
+      oldSiteBefore > 0 || newSiteBefore > 0,
+      `old=${oldSiteBefore} new=${newSiteBefore} — both zero proves nothing`);
+
+    await move({ projectId: String(home._id) });
+    const costAfter = await call('GET', `/projects/costs?month=${month}`, { token });
+
+    eq('the site he LEFT keeps the rental cost it already incurred',
+      rentalOf(costAfter, started), oldSiteBefore);
+    eq('and the site he joined is not handed work it never had',
+      rentalOf(costAfter, home._id), newSiteBefore);
+
+    /* and the sheets themselves are untouched */
+    const sheetSites = await col('rentalsheets')
+      .find({ 'rows.worker': worker._id }).project({ project: 1 }).toArray();
+    check('his old sheets still name the site that claimed him',
+      sheetSites.every((s) => s.project),
+      `${sheetSites.length} sheets`);
+
+    /* put him back, so nothing after this reads a moved man */
+    await move({ projectId: started });
+    eq('restored to where he began',
+      String((await col('rentalworkers').findOne({ _id: worker._id })).project), started);
+  }
+
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();

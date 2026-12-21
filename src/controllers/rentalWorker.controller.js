@@ -6,6 +6,7 @@ const Request = require('../models/Request');
 
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
+const { Types } = require('mongoose');
 const { textFilter, toId } = require('../utils/search');
 const { ok, created, paginated } = require('../utils/response');
 const { getPage, paginateQuery } = require('../utils/paginate');
@@ -122,28 +123,84 @@ exports.create = asyncHandler(async (req, res) => {
 
 /** PATCH /rental-workers/:id — details only; status moves through requests. */
 exports.update = asyncHandler(async (req, res) => {
-  const worker = await RentalWorker.findById(req.params.id);
+  const worker = await RentalWorker.findById(req.params.id).populate('project', 'name');
   if (!worker) throw ApiError.notFound('Worker not found', 'WORKER_NOT_FOUND');
 
-  const before = { dailyRate: worker.dailyRate, project: worker.project, job: worker.job };
-  ['name', 'nameEn', 'job', 'nationality', 'iqama', 'phone', 'supplier', 'project', 'dailyRate']
+  const wasOn = worker.project ? { id: worker.project._id, name: worker.project.name } : null;
+
+  /*
+   * Moving a man to another site.
+   *
+   * `projectId` AND `project`: create takes `projectId`, this took only
+   * `project`, so a client that sent the same field name to both got
+   * "Worker updated" with a 200 and nothing moved. A wrong answer nobody
+   * can see is wrong — and the client has no reason to suspect the two
+   * routes disagree about what the field is called.
+   */
+  const wanted = req.body.projectId !== undefined ? req.body.projectId : req.body.project;
+  let moved = null;
+
+  if (wanted !== undefined) {
+    /*
+     * A rental worker is always somewhere: `create` requires a site, so
+     * letting an edit clear it would leave a man his own record cannot
+     * place, and every per-site total quietly short by one.
+     */
+    if (wanted === null || wanted === '') {
+      throw ApiError.badRequest('A rental worker must be on a site', 'PROJECT_REQUIRED');
+    }
+
+    /*
+     * The site has to EXIST. Without this, a mistyped id was stored as
+     * written and answered 200: the man then belonged to a site nobody
+     * could open, vanished from every site's list, and still drew a
+     * daily rate. `create` has always checked; this did not.
+     */
+    /* toId first: findById on an unparseable id throws a cast error, which
+       is a 500 for what is only a bad request */
+    const id = toId(wanted);
+    const project = id instanceof Types.ObjectId ? await Project.findById(id) : null;
+    if (!project) throw ApiError.badRequest('A valid site is required', 'PROJECT_NOT_FOUND');
+
+    if (!wasOn || String(project._id) !== String(wasOn.id)) {
+      moved = { from: wasOn, to: { id: project._id, name: project.name } };
+    }
+    worker.project = project._id;
+  }
+
+  const before = { dailyRate: worker.dailyRate, project: wasOn?.id || null, job: worker.job };
+  ['name', 'nameEn', 'job', 'nationality', 'iqama', 'phone', 'supplier', 'dailyRate']
     .forEach((f) => {
       if (req.body[f] !== undefined) worker[f] = req.body[f];
     });
   await worker.save();
 
+  /*
+   * The move is spelled out by NAME, not by id. "Rental worker updated"
+   * against two ObjectIds is unreadable months later, and moving a man
+   * between sites is exactly the entry somebody comes back to read —
+   * usually while arguing about whose budget he was on.
+   *
+   * Past work does NOT follow him. Every rental sheet carries its own
+   * `project`, so days already claimed stay charged to the site that
+   * claimed them; this only decides where he counts from now on.
+   */
   audit.log(req, {
-    action: 'rental.update',
+    action: moved ? 'rental.move' : 'rental.update',
     entity: 'RentalWorker',
     entityId: worker._id,
     entityCode: worker.code,
-    summary: `Rental worker ${worker.name} updated`,
+    summary: moved
+      ? `${worker.name}: ${moved.from?.name || 'بدون موقع'} ← ${moved.to.name}`
+      : `Rental worker ${worker.name} updated`,
     before,
     after: { dailyRate: worker.dailyRate, project: worker.project, job: worker.job },
   });
 
-  return ok(res, { worker }, 'Worker updated');
+  await worker.populate('project', 'code name');
+  return ok(res, { worker, moved }, moved ? 'تم نقل العامل' : 'Worker updated');
 });
+
 
 /**
  * POST /rental-workers/:id/stop

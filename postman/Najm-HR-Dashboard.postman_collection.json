@@ -3573,7 +3573,7 @@
                 "{{workerId}}"
               ]
             },
-            "description": "A rate change applies from now on. Sheets already drafted keep the rate frozen onto them.",
+            "description": "A rate change applies from now on. Sheets already drafted keep the rate frozen onto them.\n\n**Moving him to another site.**\n\nSend `projectId` (the spelling `POST /rental-workers` uses) or `project` — both are read. Before, only `project` was, so a client sending `projectId` got `200 Worker updated` and nothing moved.\n\nThe site must EXIST (`PROJECT_NOT_FOUND`) and cannot be cleared (`PROJECT_REQUIRED`) — create requires one, so an edit that emptied it would leave a man his own record cannot place.\n\nOn a real move the response carries `moved: { from, to }` with both site names, and the audit entry reads `اسم العامل: الموقع القديم ← الموقع الجديد` rather than two ObjectIds. An edit with no site in it returns `moved: null`.\n\n**Past work does not follow him.** Every rental sheet carries its own `project`, so days already claimed stay charged to the site that claimed them; this only decides where he counts from now on.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"dailyRate\": 135,\n  \"job\": \"نجار\"\n}",
