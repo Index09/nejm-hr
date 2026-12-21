@@ -226,8 +226,11 @@ function recalculate(record, day, { reason } = {}) {
   if (record.status === ATTENDANCE_STATUS.LEAVE) return record;
 
   if (!hasIn) {
-    // the window has closed with no punch -> absent, otherwise still open
-    record.status = new Date() > day.windowClosesAt ? ATTENDANCE_STATUS.ABSENT : ATTENDANCE_STATUS.WAITING;
+    /* grace has run out, not the punch window: see graceEndsAt below. He
+       flips back to late the moment he does punch, so this is self-healing
+       rather than a verdict. */
+    const graceEnds = new Date(day.startAt.getTime() + Number(day.graceMinutes || 0) * 60000);
+    record.status = new Date() > graceEnds ? ATTENDANCE_STATUS.ABSENT : ATTENDANCE_STATUS.WAITING;
   } else if (record.lateMinutes > 0) {
     record.status = ATTENDANCE_STATUS.LATE;
   } else if (hasOut && record.earlyMinutes > 0) {
@@ -237,6 +240,44 @@ function recalculate(record, day, { reason } = {}) {
   }
 
   return record;
+}
+
+
+/**
+ * The moment a man stops being "not in yet" and starts being absent.
+ *
+ * Shift start plus his grace. Not the punch window close, which is the
+ * shift END plus three hours: on an 07:00–15:00 shift that left somebody
+ * who never turned up reading لم تبدأ فترتهم until 18:00, which is not a
+ * useful thing for a board to say at ten in the morning.
+ *
+ * Takes the row's OWN `shiftSnapshot` rather than the shift as it stands
+ * today. The snapshot is frozen when the row is made, so a shift whose
+ * hours are edited next month does not re-date absences already recorded
+ * against the old hours.
+ */
+function graceEndsAt(dayKey, snapshot) {
+  if (!snapshot?.start) return null;
+  const startMin = time.hhmmToMinutes(snapshot.start);
+  if (startMin === null) return null;
+  return time.instantFrom(dayKey, startMin + Number(snapshot.graceMinutes || 0));
+}
+
+/**
+ * Has this row's grace run out with nobody in?
+ *
+ * Read at the moment it is ASKED, not written down when the row was made.
+ * Nothing sweeps the database as the day wears on — `recalculate` runs on
+ * a punch or a correction and on nothing else — so a man who simply never
+ * arrives triggers no code at all. Decided on read, he is right the
+ * instant anybody looks; decided on write, he would need a job that does
+ * not exist.
+ */
+function missedStart(row, at = new Date()) {
+  if (!row || row.checkIn?.at) return false;
+  if (row.status !== ATTENDANCE_STATUS.WAITING) return false;
+  const deadline = graceEndsAt(row.dayKey, row.shiftSnapshot);
+  return Boolean(deadline) && at > deadline;
 }
 
 /** Builds (or finds) the day record, with a frozen copy of the shift. */
@@ -302,4 +343,4 @@ function present(row) {
 /** The same, for a list. */
 const presentMany = (rows) => (Array.isArray(rows) ? rows.map(present) : rows);
 
-module.exports = { evaluatePunch, recalculate, ensureRecord, present, presentMany };
+module.exports = { evaluatePunch, recalculate, ensureRecord, present, presentMany, graceEndsAt, missedStart };

@@ -121,6 +121,23 @@ async function searchFilter(query) {
  * and by source together, and six counters that each re-ran the same match
  * would make the list six times the work for numbers nobody paged through.
  */
+/**
+ * How many of the waiting rows under this filter have run out of grace.
+ *
+ * Shared by the list tiles and by /attendance/summary. They answer the
+ * same question for the same screen, and two copies of this rule would
+ * disagree the first time one of them was edited — which is the sort of
+ * difference nobody notices until two numbers on one page stop matching.
+ */
+async function missedStartCount(filter, at = new Date()) {
+  const { status, ...rest } = filter;
+  const rows = await Attendance
+    .find({ ...rest, status: ATTENDANCE_STATUS.WAITING })
+    .select('dayKey shiftSnapshot checkIn.at status')
+    .lean();
+  return rows.filter((row) => engine.missedStart(row, at)).length;
+}
+
 async function listStats(filter) {
   const { status, ...rest } = filter;
 
@@ -139,6 +156,21 @@ async function listStats(filter) {
   const byStatus = facet?.byStatus || [];
   const bySource = facet?.bySource || [];
 
+  /*
+   * Men whose grace ran out with nobody in.
+   *
+   * Their rows still SAY waiting, because nothing rewrites them: there is
+   * no sweep, and `recalculate` runs on a punch or a correction, so a man
+   * who simply never arrives triggers no code at all. Left alone, he reads
+   * لم تبدأ فترتهم for the rest of the day — on an 07:00 shift that is a
+   * board still saying "not in yet" at five in the afternoon.
+   *
+   * Counted here instead, at the moment somebody looks. Only the waiting
+   * rows are fetched and only their snapshot is read, so this is one small
+   * query over one day's workforce, not a scan.
+   */
+  const missed = await missedStartCount(filter);
+
   return {
     /* the الكل tab: every row the filter allows, whatever its status */
     all: facet?.all?.[0]?.n || 0,
@@ -155,10 +187,17 @@ async function listStats(filter) {
     onTime: n(byStatus, ATTENDANCE_STATUS.PRESENT),
     late: n(byStatus, ATTENDANCE_STATUS.LATE),
     earlyOut: n(byStatus, ATTENDANCE_STATUS.EARLY_OUT),
-    absent: n(byStatus, ATTENDANCE_STATUS.ABSENT),
+    /* غياب: the rows already marked absent, plus the men whose grace has
+       run out today. He moves back out of here the moment he punches. */
+    absent: n(byStatus, ATTENDANCE_STATUS.ABSENT) + missed,
     leave: n(byStatus, ATTENDANCE_STATUS.LEAVE),
     off: n(byStatus, ATTENDANCE_STATUS.OFF),
-    waiting: n(byStatus, ATTENDANCE_STATUS.WAITING),
+    /* لم تبدأ فترتهم: only those still inside their grace */
+    waiting: Math.max(0, n(byStatus, ATTENDANCE_STATUS.WAITING) - missed),
+
+    /* so a screen can show "لم يحضروا بعد" separately if it wants to, and
+       so the number is auditable rather than silently folded in */
+    missedStart: missed,
 
     manual: n(bySource, ATTENDANCE_SOURCE.MANUAL) + n(bySource, ATTENDANCE_SOURCE.ADMIN),
     corrected: n(bySource, ATTENDANCE_SOURCE.CORRECTION),
@@ -271,6 +310,9 @@ exports.summary = asyncHandler(async (req, res) => {
 
   const count = (list, key) => list.find((x) => x._id === key)?.n || 0;
 
+  /* the same rule the list tiles use — see missedStartCount */
+  const missed = await missedStartCount(filter);
+
   return ok(res, {
     day: filter.dayKey,
     expected,
@@ -281,14 +323,39 @@ exports.summary = asyncHandler(async (req, res) => {
     onTime: count(byStatus, ATTENDANCE_STATUS.PRESENT),
     late: count(byStatus, ATTENDANCE_STATUS.LATE),
     earlyOut: count(byStatus, ATTENDANCE_STATUS.EARLY_OUT),
-    absent: count(byStatus, ATTENDANCE_STATUS.ABSENT),
+    absent: count(byStatus, ATTENDANCE_STATUS.ABSENT) + missed,
     leave: count(byStatus, ATTENDANCE_STATUS.LEAVE),
     off: count(byStatus, ATTENDANCE_STATUS.OFF),
-    waiting: count(byStatus, ATTENDANCE_STATUS.WAITING),
+    waiting: Math.max(0, count(byStatus, ATTENDANCE_STATUS.WAITING) - missed),
+    missedStart: missed,
     manual: count(bySource, ATTENDANCE_SOURCE.MANUAL) + count(bySource, ATTENDANCE_SOURCE.ADMIN),
     corrected: count(bySource, ATTENDANCE_SOURCE.CORRECTION),
   });
 });
+
+/**
+ * What one man reads on the board.
+ *
+ * A stored row is believed unless it is a `waiting` whose grace has run
+ * out. With no row at all there is nothing to believe: a shift covering
+ * today means he is expected, and past start plus grace that makes him
+ * absent rather than merely not-in-yet.
+ */
+function boardStatus(record, dayDef, dayKey) {
+  if (record?.status) {
+    return engine.missedStart(record, new Date())
+      ? ATTENDANCE_STATUS.ABSENT
+      : record.status;
+  }
+  if (!dayDef) return ATTENDANCE_STATUS.OFF;
+  const deadline = engine.graceEndsAt(dayKey, {
+    start: dayDef.start,
+    graceMinutes: dayDef.graceMinutes,
+  });
+  return deadline && new Date() > deadline
+    ? ATTENDANCE_STATUS.ABSENT
+    : ATTENDANCE_STATUS.WAITING;
+}
 
 /**
  * GET /attendance/board
@@ -360,7 +427,13 @@ exports.board = asyncHandler(async (req, res) => {
       checkOutPhoto: storage.photoUrl(record?.checkOut?.photo),
       hasPhoto: Boolean(record?.checkIn?.photo || record?.checkOut?.photo),
       checkOut: record?.checkOut?.at || null,
-      status: record?.status || (dayDef ? ATTENDANCE_STATUS.WAITING : ATTENDANCE_STATUS.OFF),
+      /*
+       * The board is the "who has not punched" screen, so the same rule
+       * applies here: once his grace has gone he reads غياب, not "not in
+       * yet". A man with no row at all is judged on the shift itself,
+       * since there is no snapshot to read.
+       */
+      status: boardStatus(record, dayDef, day),
       source: record?.source || null,
       lateMinutes: record?.lateMinutes || 0,
       workedMinutes: record?.workedMinutes || 0,

@@ -71,6 +71,7 @@ async function main() {
   const db = mongoose.connection.db;
   const col = (n) => db.collection(n);
   const time = req('src/utils/time');
+  const engineRef = req('src/utils/attendanceEngine');
 
   /* ================================================================
    * 1. THE DASHBOARD — today's board
@@ -1518,6 +1519,113 @@ async function main() {
     await move({ projectId: started });
     eq('restored to where he began',
       String((await col('rentalworkers').findOne({ _id: worker._id })).project), started);
+  }
+
+
+  /* ================================================================
+   * 16. GRACE RAN OUT WITH NOBODY IN
+   * ================================================================ */
+  section('attendance: a man past his grace counts as غياب, not "not in yet"');
+
+  {
+    const man = await col('users').findOne({ status: { $ne: 'suspended' } });
+    const d = time.addDays(today, -60);
+    await col('attendances').deleteMany({ dayKey: d });
+
+    const plant = async (user, snapshot, extra = {}) => col('attendances').insertOne({
+      user: user._id, project: null, dayKey: d, date: time.dayDate(d),
+      status: 'waiting', lateMinutes: 0, earlyMinutes: 0, workedMinutes: 0,
+      source: 'app', corrections: [], locked: false,
+      shiftSnapshot: snapshot,
+      createdAt: new Date(), updatedAt: new Date(), ...extra,
+    });
+
+    /* a shift that started hours ago and a grace long gone */
+    await plant(man, { name: 'صباحي', start: '07:00', graceMinutes: 10 });
+
+    const stats = async (q = '') =>
+      (await call('GET', `/attendance?dayKey=${d}${q}`, { token })).json.data?.meta?.stats;
+
+    const s = await stats();
+    eq('his row still says waiting in the database',
+      await col('attendances').countDocuments({ dayKey: d, status: 'waiting' }), 1);
+    eq('but the board counts him as غياب', s.absent, 1);
+    eq('and no longer as لم تبدأ فترتهم', s.waiting, 0);
+    eq('the number is reported on its own too', s.missedStart, 1);
+    eq('and he is still one row', s.all, 1);
+
+    /* ---- the moment he punches, he leaves غياب ---- */
+    await col('attendances').updateOne({ dayKey: d, user: man._id },
+      { $set: { 'checkIn.at': new Date(), status: 'late', lateMinutes: 25 } });
+    const after = await stats();
+    eq('once he punches he is not absent', after.absent, 0);
+    eq('he is late instead', after.late, 1);
+    eq('and the missed-start count goes back to zero', after.missedStart, 0);
+
+    /* ---- still inside his grace: he must NOT be called absent ---- */
+    const d2 = time.addDays(today, -61);
+    await col('attendances').deleteMany({ dayKey: d2 });
+    const soon = new Date(Date.now() + 90 * 60000); // 90 minutes from now
+    const hhmm = `${String(soon.getUTCHours()).padStart(2, '0')}:${String(soon.getUTCMinutes()).padStart(2, '0')}`;
+    await plant(man, { name: 'لاحق', start: hhmm, graceMinutes: 10 }, { dayKey: d2, date: time.dayDate(d2) });
+    await col('attendances').updateOne({ dayKey: d2 }, { $set: { dayKey: today, date: time.dayDate(today) } });
+
+    const todayRows = await col('attendances').countDocuments({ dayKey: today, status: 'waiting' });
+    check('there is a waiting row on today to test the other side with',
+      todayRows > 0, `${todayRows} waiting today`);
+
+    /* a shift that has not started yet keeps him in لم تبدأ فترتهم */
+    const future = { name: 'غدا', start: '23:59', graceMinutes: 10 };
+    const deadline = engineRef.graceEndsAt(today, future);
+    check('a shift starting at 23:59 has a deadline later than now',
+      deadline && deadline > new Date(), String(deadline));
+    check('so he does not count as absent yet',
+      engineRef.missedStart({ dayKey: today, shiftSnapshot: future, status: 'waiting' }) === false);
+
+    /* ---- a rest day has no deadline at all ---- */
+    check('a row with no shift snapshot is never force-absented',
+      engineRef.missedStart({ dayKey: today, shiftSnapshot: {}, status: 'waiting' }) === false);
+    check('and neither is a row that is already something else',
+      engineRef.missedStart({ dayKey: d, shiftSnapshot: { start: '07:00' }, status: 'leave' }) === false);
+
+    /* ---- the filters still reach it ---- */
+    const site = await col('projects').findOne({});
+    const elsewhere = await stats(`&projectId=${site._id}`);
+    eq('a site filter narrows the missed-start count too', elsewhere.missedStart, 0);
+
+    await col('attendances').deleteMany({ dayKey: d });
+  }
+
+
+  /* the list tiles and /attendance/summary must never disagree */
+  {
+    const man2 = await col('users').findOne({ status: { $ne: 'suspended' } });
+    const dd = time.addDays(today, -62);
+    await col('attendances').deleteMany({ dayKey: dd });
+    await col('attendances').insertOne({
+      user: man2._id, project: null, dayKey: dd, date: time.dayDate(dd),
+      status: 'waiting', lateMinutes: 0, earlyMinutes: 0, workedMinutes: 0,
+      source: 'app', corrections: [], locked: false,
+      shiftSnapshot: { name: 'صباحي', start: '07:00', graceMinutes: 10 },
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+
+    const tiles = (await call('GET', `/attendance?dayKey=${dd}`, { token })).json.data?.meta?.stats;
+    const sum = (await call('GET', `/attendance/summary?dayKey=${dd}`, { token })).json.data;
+
+    check('the planted row is genuinely past its grace, so this proves something',
+      tiles.missedStart === 1, `missedStart=${tiles.missedStart}`);
+    eq('summary counts him absent, exactly as the tiles do', sum.absent, tiles.absent);
+    eq('and not as waiting', sum.waiting, tiles.waiting);
+    eq('summary reports the number too', sum.missedStart, tiles.missedStart);
+
+    /* the board says the same thing about the same man */
+    const board = await call('GET', `/attendance/board?day=${dd}`, { token });
+    const his = (board.json.data?.items || []).find((r) => String(r.user?.id || r.user?._id) === String(man2._id));
+    check('and the board shows him absent rather than waiting',
+      !his || his.status === 'absent', `board says ${his?.status}`);
+
+    await col('attendances').deleteMany({ dayKey: dd });
   }
 
 
