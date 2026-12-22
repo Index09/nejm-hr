@@ -1,6 +1,7 @@
 const Payroll = require('../models/Payroll');
 const User = require('../models/User');
 const RentalWorker = require('../models/RentalWorker');
+const RentalSheet = require('../models/RentalSheet');
 const Attendance = require('../models/Attendance');
 const Extra = require('../models/Extra');
 const Setting = require('../models/Setting');
@@ -60,6 +61,68 @@ exports.list = asyncHandler(async (req, res) => {
   return paginated(res, result);
 });
 
+/**
+ * Which sites a rental worker was actually claimed by, over one period.
+ *
+ * A rental payslip says what he is owed and never said where he earned it,
+ * which is the first thing anybody asks when the invoice reaches the site
+ * manager. The ledger lines that come off an attendance sheet carry that
+ * sheet, and every sheet names its own site — so it is recoverable.
+ *
+ * Resolved on READ rather than frozen when the run is generated, so the
+ * payslips already sitting in the database gain it too. A man can be on
+ * more than one site in a month, so this is a LIST with the days against
+ * each, not a single name: picking one would be guessing which site to
+ * bill.
+ */
+async function rentalSites(payroll) {
+  const workerIds = (payroll.rows || [])
+    .filter((r) => r.worker)
+    .map((r) => r.worker?._id || r.worker);
+  if (!workerIds.length) return new Map();
+
+  const workers = await RentalWorker.find({ _id: { $in: workerIds } })
+    .select('ledger')
+    .lean();
+
+  /* every sheet that paid a day inside this run */
+  const sheetIds = new Set();
+  const linesByWorker = new Map();
+  for (const w of workers) {
+    const lines = (w.ledger || []).filter(
+      (l) => l.sheet && l.date >= payroll.fromKey && l.date <= payroll.toKey
+    );
+    linesByWorker.set(String(w._id), lines);
+    lines.forEach((l) => sheetIds.add(String(l.sheet)));
+  }
+  if (!sheetIds.size) return new Map();
+
+  const sheets = await RentalSheet.find({ _id: { $in: [...sheetIds] } })
+    .select('project')
+    .populate('project', 'code name nameEn')
+    .lean();
+  const siteOf = new Map(sheets.map((s) => [String(s._id), s.project]));
+
+  const out = new Map();
+  for (const [workerId, lines] of linesByWorker) {
+    const days = new Map();
+    for (const line of lines) {
+      const site = siteOf.get(String(line.sheet));
+      if (!site) continue;
+      const key = String(site._id);
+      if (!days.has(key)) {
+        days.set(key, {
+          id: site._id, code: site.code, name: site.name, nameEn: site.nameEn || null, days: 0,
+        });
+      }
+      days.get(key).days += 1;
+    }
+    out.set(workerId, [...days.values()].sort((a, b) => b.days - a.days));
+  }
+  return out;
+}
+
+
 /** GET /payroll/:id */
 exports.get = asyncHandler(async (req, res) => {
   const payroll = await Payroll.findById(req.params.id)
@@ -68,7 +131,22 @@ exports.get = asyncHandler(async (req, res) => {
     .populate('generatedBy approvedBy', 'code name');
   if (!payroll) throw ApiError.notFound('Payroll not found', 'PAYROLL_NOT_FOUND');
 
-  return ok(res, { payroll, totals: payroll.totals });
+  /* the sites each rental man was claimed by — see rentalSites */
+  const sites = await rentalSites(payroll);
+  const body = payroll.toObject();
+  body.rows = (body.rows || []).map((row) => {
+    if (!row.worker) return row;
+    const list = sites.get(String(row.worker?._id || row.worker)) || [];
+    return {
+      ...row,
+      projects: list,
+      /* the one he gave the most days to, for a column that has room for
+         a single name. `projects` is the honest answer. */
+      project: list[0] || null,
+    };
+  });
+
+  return ok(res, { payroll: body, totals: payroll.totals });
 });
 
 /**

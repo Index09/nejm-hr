@@ -2824,9 +2824,21 @@ async function main() {
        reported absences for a day nobody was expected. Whoever is genuinely
        rostered on a Friday still counts — what must never happen is the
        other thirteen turning into no-shows. */
-    check('a rest day is recognised, and manufactures no absences',
-      f.off > 0 && f.absent === 0,
+    /*
+     * The thirteen on a rest day must never become no-shows — that is what
+     * this has always guarded and still does.
+     *
+     * The ONE man genuinely rostered that Friday who never punched now
+     * reads absent rather than waiting, and that is right: 11 December is
+     * in the past, and nobody is "not in yet" on a day that has finished.
+     * So absence is allowed here, but only up to the number actually due.
+     */
+    check('a rest day is recognised, and the men off it are not no-shows',
+      f.off > 0 && f.absent <= f.due,
       JSON.stringify({ absent: f.absent, due: f.due, rate: f.rate, off: f.off }));
+    check('and a rest day on its own manufactures no absence at all',
+      f.due > 0 || f.absent === 0,
+      JSON.stringify({ due: f.due, absent: f.absent }));
     check('and its percentage is over the few actually rostered, or zero',
       f.rate === (f.due ? Math.round((f.present / f.due) * 100) : 0),
       JSON.stringify({ rate: f.rate, present: f.present, due: f.due }));

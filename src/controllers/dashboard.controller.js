@@ -10,6 +10,7 @@ require('../models/Shift');
 const asyncHandler = require('../utils/asyncHandler');
 const { ok } = require('../utils/response');
 const time = require('../utils/time');
+const engine = require('../utils/attendanceEngine');
 const {
   ATTENDANCE_STATUS,
   USER_STATUS,
@@ -64,6 +65,7 @@ exports.home = asyncHandler(async (req, res) => {
     present: 0, onTime: 0, late: 0, earlyOut: 0,
     absent: 0, leave: 0, off: 0, waiting: 0,
   };
+  let missedStart = 0;
   const perProject = {};
 
   for (const person of staff) {
@@ -73,8 +75,32 @@ exports.home = asyncHandler(async (req, res) => {
     /* No record is not "absent". Until the punch window has closed he is
        simply not due yet — that is the "لم تبدأ فترتهم" tile, and calling
        it absence is how a night shift gets marked absent every morning. */
-    const status = record?.status
+    let status = record?.status
       || (dayDef ? ATTENDANCE_STATUS.WAITING : ATTENDANCE_STATUS.OFF);
+
+    /*
+     * Grace gone with nobody in.
+     *
+     * The comment above is still right that no record is not absence —
+     * but only until his grace runs out. After that "لم تبدأ فترتهم" is
+     * a board claiming at five in the afternoon that a man on an 07:00
+     * shift has not started yet.
+     *
+     * A night shift is still safe: its `dayDef.startAt` is tonight, so
+     * the deadline has not passed this morning and he stays waiting.
+     */
+    if (status === ATTENDANCE_STATUS.WAITING) {
+      const deadline = record?.shiftSnapshot?.start
+        ? engine.graceEndsAt(day, record.shiftSnapshot)
+        : (dayDef && engine.graceEndsAt(day, {
+          start: dayDef.start,
+          graceMinutes: dayDef.graceMinutes,
+        }));
+      if (deadline && new Date() > deadline && !record?.checkIn?.at) {
+        status = ATTENDANCE_STATUS.ABSENT;
+        missedStart += 1;
+      }
+    }
 
     if (status === ATTENDANCE_STATUS.PRESENT) { counters.present++; counters.onTime++; }
     else if (status === ATTENDANCE_STATUS.LATE) { counters.present++; counters.late++; }
@@ -152,6 +178,11 @@ exports.home = asyncHandler(async (req, res) => {
       expected,
       due,
       rate: due ? Math.round((counters.present / due) * 100) : 0,
+      /* how many of the absent are "has not turned up yet today" rather
+         than a day already closed. Not a bucket of its own — it is a
+         subset of `absent`, and adding it to the counters would make the
+         workforce add up to more than itself. */
+      missedStart,
       /* the buckets add up to the workforce — the dashboard's own invariant,
          returned so a client can assert it rather than trust it */
       accountedFor: Object.values(counters).reduce((a, b) => a + b, 0) - counters.present,

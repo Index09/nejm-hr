@@ -2262,7 +2262,7 @@
                 "type": "text"
               }
             ],
-            "description": "What every site cost in a month, split five ways: موظفوا الشركة · العمالة الإيجارية · المعدات · السيفتي · الإضافيات.\n\nEach figure is charged to the site the work HAPPENED on, not the one the man is assigned to on paper — a man sent to another yard for a week costs that yard, because his attendance rows say so.\n\nBehind `payroll:view`, not `projects:view`: a site supervisor may see his own yard without seeing what everybody earns.\n\n`month` defaults to the current one. `projectId` narrows it to a single site, and returns the same figures that site has in the full list.\n\nEvery part adds up: the five categories make each site total, the sites plus `unassigned` make the headline, and `totals` is the same sum taken down the columns instead of across the rows.\n\n`notes.daysWithNoSalary` and `notes.issuesWithNoPrice` count what could not be priced, so a figure that looks low says why rather than quietly dropping the cost.",
+            "description": "What every site cost in a month, split five ways: موظفوا الشركة · العمالة الإيجارية · المعدات · السيفتي · الإضافيات.\n\nEach figure is charged to the site the work HAPPENED on, not the one the man is assigned to on paper — a man sent to another yard for a week costs that yard, because his attendance rows say so.\n\nBehind `payroll:view`, not `projects:view`: a site supervisor may see his own yard without seeing what everybody earns.\n\n`month` defaults to the current one. `projectId` narrows it to a single site, and returns the same figures that site has in the full list.\n\nEvery part adds up: the five categories make each site total, the sites plus `unassigned` make the headline, and `totals` is the same sum taken down the columns instead of across the rows.\n\n`notes.daysWithNoSalary` and `notes.issuesWithNoPrice` count what could not be priced, so a figure that looks low says why rather than quietly dropping the cost.\n\n---\n\n## `?site=<id>&mode=detail` — one site, several months\n\nThe default shape answers *what did every site cost this month*. This answers the question you ask next: one site, how its spend moved, and the actual lines behind each category for the month you are looking at.\n\n```\nGET /projects/costs?site=<projectId>&month=2026-11&mode=detail\n```\n\nReturns `project`, `fromKey`/`toKey` (months), `total`, `totals` across the range, `months[]` for the trend, then `month`, `monthTotal`, `monthTotals` and `details` for the focused month.\n\n`details` carries named lines per category: staff `{name, days, monthDays, amount}`, rental `{name, days, dailyRate, amount}`, equipment `{name, days, price, description, amount}`, safety and extras `{name, description, amount}`.\n\n**The two shapes agree.** `monthTotals` for a site equals that site's `breakdown` in the list view, so drilling from one into the other never shows two different numbers.\n\n`month` must sit inside `from..to` (`MONTH_OUT_OF_RANGE`), the range must not run backwards (`BAD_RANGE`), and the site must exist (`PROJECT_NOT_FOUND`). A detail request with no site is `SITE_REQUIRED`.\n\nEquipment is charged off dated assignments; there is no separate maintenance ledger, which `notes.equipmentMaintenanceTracked: false` says out loud rather than leaving you to wonder where those lines went.",
             "url": {
               "raw": "{{baseUrl}}/projects/costs?month=2026-12&projectId={{projectId}}",
               "host": [
@@ -2282,6 +2282,30 @@
                   "key": "projectId",
                   "value": "{{projectId}}",
                   "description": "One site only. Leave it out for all of them.",
+                  "disabled": true
+                },
+                {
+                  "key": "site",
+                  "value": "{{projectId}}",
+                  "description": "ONE site in depth. Switches to the detail shape.",
+                  "disabled": true
+                },
+                {
+                  "key": "mode",
+                  "value": "detail",
+                  "description": "Same as sending ?site= — the detail shape.",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-08",
+                  "description": "First month of the range (YYYY-MM). Default: five months back.",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12",
+                  "description": "Last month. Default: this month.",
                   "disabled": true
                 }
               ]

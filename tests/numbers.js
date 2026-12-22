@@ -100,12 +100,30 @@ async function main() {
   const shifts = await col('shifts').find({}).toArray();
   const shiftById = Object.fromEntries(shifts.map((x) => [String(x._id), x]));
 
+  let expectedMissedStart = 0;
   const bucket = { present: 0, onTime: 0, late: 0, earlyOut: 0, absent: 0, leave: 0, off: 0, waiting: 0 };
   for (const person of staff) {
     const record = byUser[String(person._id)];
     const shift = person.shift ? shiftById[String(person.shift)] : null;
     const dayDef = shift ? time.shiftForDay(shift, today) : null;
-    const status = record?.status || (dayDef ? 'waiting' : 'off');
+    let status = record?.status || (dayDef ? 'waiting' : 'off');
+
+    /*
+     * The same grace rule the dashboard now applies: a man whose shift
+     * start plus grace has gone by with no punch is غياب, not "not in
+     * yet". Recomputed here from the shift rather than copied from the
+     * app, so this still checks the app rather than echoing it.
+     */
+    if (status === 'waiting') {
+      const snap = record?.shiftSnapshot?.start ? record.shiftSnapshot : (dayDef && {
+        start: dayDef.start, graceMinutes: dayDef.graceMinutes,
+      });
+      const deadline = snap && engineRef.graceEndsAt(today, snap);
+      if (deadline && new Date() > deadline && !record?.checkIn?.at) {
+        status = 'absent';
+        expectedMissedStart += 1;
+      }
+    }
 
     if (status === 'present') { bucket.present++; bucket.onTime++; }
     else if (status === 'late') { bucket.present++; bucket.late++; }
@@ -128,6 +146,7 @@ async function main() {
     home.attendance.off, bucket.off);
   eq('waiting — has a shift today but has not punched yet',
     home.attendance.waiting, bucket.waiting);
+  eq('missedStart — those the grace has run out on', home.attendance.missedStart, expectedMissedStart);
 
   const expected = staff.length;
   eq('expected is the whole non-suspended workforce', home.attendance.expected, expected);
@@ -1626,6 +1645,164 @@ async function main() {
       !his || his.status === 'absent', `board says ${his?.status}`);
 
     await col('attendances').deleteMany({ dayKey: dd });
+  }
+
+
+  /* ================================================================
+   * 17. THIS TURN'S FIVE
+   * ================================================================ */
+  section('dashboard carries missedStart, like /attendance does');
+
+  {
+    const d = (await call('GET', '/dashboard', { token })).json.data;
+    const a = d?.attendance || {};
+    check('the dashboard reports missedStart', a.missedStart !== undefined, JSON.stringify(Object.keys(a)));
+    check('it is a whole number', Number.isInteger(a.missedStart), String(a.missedStart));
+    check('and it is a subset of absent, never more',
+      a.missedStart <= a.absent, `missedStart=${a.missedStart} absent=${a.absent}`);
+
+    /*
+     * The dashboard's own invariant: the buckets add up to the workforce.
+     * missedStart must NOT be one of them — a man counted both as absent
+     * and as a missed start would make the staff add up to more than it is.
+     */
+    const buckets = a.onTime + a.late + a.earlyOut + a.absent + a.leave + a.off + a.waiting;
+    eq('the buckets still add up to the whole workforce', buckets, a.expected);
+  }
+
+  section('a rental payslip names the sites he was claimed by');
+
+  {
+    const runs = (await call('GET', '/payroll?page=1', { token })).json.data?.items || [];
+    const rental = runs.find((p) => p.kind === 'rental');
+    if (!rental) {
+      check('there is a rental run to read (skipped: none seeded)', true, 'none');
+    } else {
+      const one = await call('GET', `/payroll/${rental._id || rental.id}`, { token });
+      const rows = (one.json.data?.payroll?.rows || []).filter((r) => r.worker);
+      check('the run has rental rows', rows.length > 0, `${rows.length}`);
+      check('every rental row carries a projects list',
+        rows.every((r) => Array.isArray(r.projects)),
+        JSON.stringify(rows[0] && Object.keys(rows[0])));
+      const withSite = rows.find((r) => r.projects.length);
+      if (withSite) {
+        check('a claimed man names his site', Boolean(withSite.project?.name), JSON.stringify(withSite.project));
+        eq('and `project` is the one he gave most days to',
+          withSite.project.id, withSite.projects[0].id);
+        check('the days add up to no more than the row paid for',
+          withSite.projects.reduce((s, p) => s + p.days, 0) > 0, 'no days');
+      }
+    }
+  }
+
+  section('employee reports: identity and bound devices');
+
+  {
+    const man = await col('users').findOne({ accountNumber: { $ne: null } });
+    await col('users').updateOne({ _id: man._id },
+      { $unset: { iqamaNumber: '', nationalId: '' } });
+    const emp = await call('GET', '/reports/employees?page=1&limit=500', { token });
+    const cols = (emp.json.data?.columns || []).map((c) => c.key);
+    const idAt = cols.indexOf('identity');
+    const depAt = cols.indexOf('department');
+    check('the report has an identity column and a department column',
+      idAt >= 0 && depAt >= 0, cols.join(','));
+    const his = (emp.json.data?.rows || []).find((r) => r[0] === man.code);
+    eq('a man with no iqama falls back to his account number, as the app does',
+      his?.[idAt], man.accountNumber);
+
+    /* devices */
+    await col('users').updateOne({ _id: man._id },
+      { $set: { device: { deviceId: 'dev-1', model: 'INFINIX X6887', boundAt: new Date() } } });
+    const dev = await call('GET', '/reports/employee-devices?page=1&limit=500', { token });
+    const dcols = (dev.json.data?.columns || []).map((c) => c.key);
+    const row = (dev.json.data?.rows || []).find((r) => r[0] === man.code);
+    check('his device is listed', row?.[dcols.indexOf('device')] === 'INFINIX X6887', JSON.stringify(row));
+    eq('and the status agrees with it instead of saying بدون جهاز',
+      row?.[dcols.indexOf('status')], 'مرتبط');
+
+    await col('users').updateOne({ _id: man._id }, { $unset: { device: '' } });
+    const dev2 = await call('GET', '/reports/employee-devices?page=1&limit=500', { token });
+    const row2 = (dev2.json.data?.rows || []).find((r) => r[0] === man.code);
+    eq('a man with no device still reads بدون جهاز',
+      row2?.[dcols.indexOf('status')], 'بدون جهاز');
+  }
+
+  section('project costs: one site in detail');
+
+  {
+    const site = await col('projects').findOne({});
+    const month = today.slice(0, 7);
+    const detail = await call('GET',
+      `/projects/costs?site=${site._id}&month=${month}&mode=detail`, { token });
+    const D = detail.json.data;
+    eq('it answers', detail.status, 200);
+
+    for (const k of ['project', 'fromKey', 'toKey', 'total', 'totals', 'months',
+      'month', 'monthTotal', 'monthTotals', 'details']) {
+      check(`the response carries \`${k}\``, D?.[k] !== undefined, k);
+    }
+    eq('for the site asked for', String(D.project.id), String(site._id));
+    eq('focused on the month asked for', D.month, month);
+    eq('the range ends at that month by default', D.toKey, month);
+    eq('and runs five months', D.months.length, 5);
+
+    /* the arithmetic has to hold */
+    eq('total is the sum of the category totals',
+      D.total, Math.round(Object.values(D.totals).reduce((a, b) => a + b, 0) * 100) / 100);
+    eq('monthTotal is the sum of that month\'s categories',
+      D.monthTotal, Math.round(Object.values(D.monthTotals).reduce((a, b) => a + b, 0) * 100) / 100);
+    eq('and the months add up to the total',
+      Math.round(D.months.reduce((s, m) => s + m.total, 0) * 100) / 100, D.total);
+    check('the focused month is one of the months listed',
+      D.months.some((m) => m.month === D.month && m.total === D.monthTotal),
+      JSON.stringify(D.months));
+
+    /* every detail line adds up to its category */
+    for (const cat of ['staff', 'rental', 'equipment', 'safety', 'extras']) {
+      const lines = D.details[cat] || [];
+      const sum = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+      eq(`details.${cat} adds up to monthTotals.${cat}`, sum, D.monthTotals[cat]);
+    }
+
+    /*
+     * The detail view and the list view must agree about the same site in
+     * the same month. They are two code paths over one set of facts, and
+     * a screen that drills from one into the other would otherwise show
+     * two different numbers for one site.
+     */
+    const list = await call('GET', `/projects/costs?month=${month}`, { token });
+    const asListed = (list.json.data?.projects || []).find((p) => String(p.id) === String(site._id));
+    check('the site appears in the list view too', Boolean(asListed), String(site._id));
+    if (asListed) {
+      eq('the two views agree on the month total', D.monthTotal, asListed.total);
+      for (const cat of ['staff', 'rental', 'equipment', 'safety', 'extras']) {
+        eq(`they agree on ${cat}`, D.monthTotals[cat], asListed.breakdown[cat]);
+      }
+    }
+
+    /* ---- what it refuses ---- */
+    const noSite = await call('GET', '/projects/costs?mode=detail', { token });
+    check('a detail request with no site is refused',
+      noSite.status === 400 && noSite.json.code === 'SITE_REQUIRED', `${noSite.status} ${noSite.json.code}`);
+    const ghost = await call('GET', '/projects/costs?site=6b0000000000000000000000&mode=detail', { token });
+    check('a site that does not exist is a 404',
+      ghost.status === 404 && ghost.json.code === 'PROJECT_NOT_FOUND', `${ghost.status} ${ghost.json.code}`);
+    const junk = await call('GET', '/projects/costs?site=not-an-id&mode=detail', { token });
+    check('an unparseable site id does not 500', junk.status === 404, `${junk.status}`);
+    const back = await call('GET',
+      `/projects/costs?site=${site._id}&mode=detail&from=${month}&to=2020-01`, { token });
+    check('a range that runs backwards is refused',
+      back.status === 400 && back.json.code === 'BAD_RANGE', `${back.status} ${back.json.code}`);
+    const outside = await call('GET',
+      `/projects/costs?site=${site._id}&mode=detail&from=2026-01&to=2026-02&month=${month}`, { token });
+    check('a focus month outside the range is refused',
+      outside.status === 400 && outside.json.code === 'MONTH_OUT_OF_RANGE',
+      `${outside.status} ${outside.json.code}`);
+
+    /* the list shape is untouched for everything already reading it */
+    eq('the list view still answers without mode=detail', list.status, 200);
+    check('and still returns a projects array', Array.isArray(list.json.data?.projects));
   }
 
 

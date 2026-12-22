@@ -244,9 +244,16 @@ const REPORTS = [
       return rows.map((u) => [
         u.code,
         u.name,
+        /*
+         * Falls back to the account number, as the model's own
+         * `identityNumber` virtual does. Without it a man registered on
+         * his account number alone read — here while every other screen
+         * showed him an id, which looks like missing data rather than a
+         * report that asked for the wrong two fields.
+         */
         hidden('iqamaNumber') && hidden('nationalId')
           ? DASH
-          : (u.iqamaNumber || u.nationalId || DASH),
+          : (u.iqamaNumber || u.nationalId || u.accountNumber || DASH),
         u.jobTitle || DASH,
         u.department || DASH,
         hidden('payType') ? DASH : (u.payType || DASH),
@@ -274,9 +281,16 @@ const REPORTS = [
       return rows.map((u) => [
         u.code,
         u.name,
-        u.device?.model || u.device?.id || DASH,
+        /*
+         * `deviceId`, not `id`. The schema calls it deviceId, so
+         * `u.device?.id` was undefined on every row ever written and the
+         * status column read بدون جهاز for everybody — beside a column
+         * showing the man's phone and the date it was bound, because
+         * those fell back to `model` and `boundAt` and did exist.
+         */
+        u.device?.model || u.device?.deviceId || DASH,
         u.device?.boundAt ? String(u.device.boundAt).slice(0, 10) : DASH,
-        u.device?.id ? 'مرتبط' : 'بدون جهاز',
+        u.device?.deviceId ? 'مرتبط' : 'بدون جهاز',
       ]);
     },
   },
