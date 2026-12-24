@@ -161,6 +161,40 @@ async function evaluatePunch({
     })
   );
 
+
+  /*
+   * 7b. long enough on site to be a day's work.
+   *
+   * A phone in a pocket can check in and out in the same breath, and a man
+   * who walks to the gate to see whether the app works does the same on
+   * purpose. Either way the row says he worked two minutes, and after the
+   * fact it is indistinguishable from a real short shift — so it is caught
+   * at the door rather than corrected later.
+   *
+   * The earliest he may leave is carried on the gate AND spelled into the
+   * message, because "not yet" without a time is a thing to keep retrying.
+   */
+  let tooSoonAt = null;
+  let longEnough = true;
+  const minMinutes = Number(settings?.attendance?.minMinutesBeforeCheckOut ?? 60);
+
+  if (movement === MOVEMENT.OUT && sequenceOk && minMinutes > 0 && record?.checkIn?.at) {
+    tooSoonAt = new Date(new Date(record.checkIn.at).getTime() + minMinutes * 60000);
+    longEnough = at >= tooSoonAt;
+  }
+  checks.push(
+    gate('minimumStay', longEnough, L('minimumStay'), {
+      code: longEnough ? null : PUNCH_BLOCK.TOO_SOON,
+      checkInAt: record?.checkIn?.at || null,
+      allowedAt: longEnough ? null : tooSoonAt,
+      allowedAtLabel: longEnough ? null : time.minutesToHHmm(time.minutesOfDay(tooSoonAt)),
+      minMinutes,
+      remainingMinutes: longEnough
+        ? 0
+        : Math.max(1, Math.ceil((tooSoonAt - at) / 60000)),
+    })
+  );
+
   /* 8. the phone this account is bound to */
   let deviceOk = true;
   if (settings?.attendance?.bindAccountToDevice && user.device?.deviceId && deviceId) {
@@ -177,8 +211,27 @@ async function evaluatePunch({
         check: failed.key,
         code: failed.code,
         // the check's label describes it PASSING — a refusal needs its own words
-        message: strings.t(lang, 'punchBlock', failed.code)
-          || (lang === 'en' ? 'You cannot punch right now' : 'لا يمكن تسجيل البصمة الآن'),
+        /*
+         * The too-soon message carries the time he may actually leave.
+         * "Not yet" on its own is a thing to keep retrying; a time is a
+         * thing to wait for, and it is the one part of this message that
+         * cannot be written in the strings file up front.
+         */
+        message: (() => {
+          const base = strings.t(lang, 'punchBlock', failed.code)
+            || (lang === 'en' ? 'You cannot punch right now' : 'لا يمكن تسجيل البصمة الآن');
+          return failed.code === PUNCH_BLOCK.TOO_SOON && failed.allowedAtLabel
+            ? `${base} ${failed.allowedAtLabel}`
+            : base;
+        })(),
+        ...(failed.code === PUNCH_BLOCK.TOO_SOON
+          ? {
+            allowedAt: failed.allowedAt,
+            allowedAtLabel: failed.allowedAtLabel,
+            remainingMinutes: failed.remainingMinutes,
+            minMinutes: failed.minMinutes,
+          }
+          : {}),
       }
       : null,
     checks,

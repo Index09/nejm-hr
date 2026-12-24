@@ -45,6 +45,7 @@ async function main() {
   const mongoose = require('mongoose');
   await connectDB();
   const { seed } = req('src/seed/index');
+  const seedPassword = req('src/seed/index').PASSWORD;
   await seed({ fresh: true, quiet: true });
 
   const app = req('src/app');
@@ -1803,6 +1804,107 @@ async function main() {
     /* the list shape is untouched for everything already reading it */
     eq('the list view still answers without mode=detail', list.status, 200);
     check('and still returns a projects array', Array.isArray(list.json.data?.projects));
+  }
+
+
+  /* ================================================================
+   * 18. NO CHECKING OUT IN THE FIRST HOUR
+   * ================================================================ */
+  section('punch: a man cannot check out the minute he checks in');
+
+  {
+    /* a man who can actually punch: active, on a shift, free of the gates
+       that would refuse him before this one is ever reached */
+    /* a shift that covers today, or OFF_DAY refuses him before the rule
+       under test is ever reached — and a rest day is not what is tested */
+    const PUNCH_AT = { lat: 24.7136, lng: 46.6753 };
+    const shifts = await col('shifts').find({}).toArray();
+    const worksToday = new Set(shifts
+      .filter((s) => {
+        const d = time.shiftForDay(s, today);
+        return Boolean(d);
+      })
+      .map((s) => String(s._id)));
+    const freeMan = await col('users').findOne({
+      status: 'active',
+      shift: { $in: [...worksToday].map((id) => new (require("mongoose").Types.ObjectId)(id)) },
+    });
+    check('there is somebody with a shift to test with', Boolean(freeMan), 'nobody');
+
+    if (freeMan) {
+      /* let him punch from anywhere, so only the rule under test can block */
+      await col('users').updateOne({ _id: freeMan._id },
+        { $set: { freePunch: { anywhere: true, anytime: true } } });
+      const his = await call('POST', '/auth/login',
+        { body: { identifier: freeMan.accountNumber, password: seedPassword } });
+      const hisToken = his.json.data?.token;
+      check('he can sign in', Boolean(hisToken), `${his.status} ${his.json.code || ''}`);
+
+      if (hisToken) {
+        const key = (await call('GET', '/me/punch/context', { token: hisToken })).json.data?.dayKey;
+        await col('attendances').deleteMany({ user: freeMan._id, dayKey: key });
+
+        const inRes = await call('POST', '/me/punch/in', { token: hisToken, body: PUNCH_AT });
+        check('he checks in', inRes.status === 200 || inRes.status === 201,
+          `${inRes.status} ${inRes.json.code || ''} ${inRes.json.message || ''}`);
+
+        /* ---- straight back out again ---- */
+        const out = await call('POST', '/me/punch/out', { token: hisToken, body: PUNCH_AT });
+        eq('checking out at once is a 409, not a 400', out.status, 409);
+        eq('with the documented code', out.json.code, 'PUNCH_OUT_TOO_SOON');
+        check('and the message names the time he may leave',
+          /\d{1,2}:\d{2}/.test(out.json.message || ''), out.json.message);
+
+        /* ---- the context says the same thing ---- */
+        const ctx = await call('GET', '/me/punch/context?movement=out', { token: hisToken });
+        eq('the context reports it as not allowed', ctx.json.data?.allowed, false);
+        eq('with the same code', ctx.json.data?.blockedBy?.code, 'PUNCH_OUT_TOO_SOON');
+        eq('and the same message', ctx.json.data?.blockedBy?.message, out.json.message);
+        check('the context carries the time too',
+          Boolean(ctx.json.data?.blockedBy?.allowedAt), JSON.stringify(ctx.json.data?.blockedBy));
+        check('and how long is left, rounded up to a whole minute',
+          Number.isInteger(ctx.json.data?.blockedBy?.remainingMinutes)
+            && ctx.json.data.blockedBy.remainingMinutes > 0,
+          String(ctx.json.data?.blockedBy?.remainingMinutes));
+
+        const gate = (ctx.json.data?.checks || []).find((c) => c.key === 'minimumStay');
+        check('the gate appears in the checks list, so the screen can show it',
+          gate && gate.passed === false, JSON.stringify(gate));
+
+        /* ---- nothing was written ---- */
+        const row = await col('attendances').findOne({ user: freeMan._id, dayKey: key });
+        check('and he is still checked in, not out', !row?.checkOut?.at, String(row?.checkOut?.at));
+
+        /* ---- wind the check-in back an hour and he may leave ---- */
+        await col('attendances').updateOne({ user: freeMan._id, dayKey: key },
+          { $set: { 'checkIn.at': new Date(Date.now() - 61 * 60000) } });
+        const ctx2 = await call('GET', '/me/punch/context?movement=out', { token: hisToken });
+        eq('an hour later the context allows it', ctx2.json.data?.allowed, true);
+        const out2 = await call('POST', '/me/punch/out', { token: hisToken, body: PUNCH_AT });
+        check('and the punch goes through', out2.status === 200 || out2.status === 201,
+          `${out2.status} ${out2.json.code || ''} ${out2.json.message || ''}`);
+
+        /* ---- the setting turns it off ---- */
+        await col('attendances').deleteMany({ user: freeMan._id, dayKey: key });
+        await col('settings').updateOne({}, { $set: { 'attendance.minMinutesBeforeCheckOut': 0 } });
+        await call('POST', '/me/punch/in', { token: hisToken, body: PUNCH_AT });
+        const out3 = await call('POST', '/me/punch/out', { token: hisToken, body: PUNCH_AT });
+        check('with the setting at 0 the rule is off entirely',
+          out3.status === 200 || out3.status === 201,
+          `${out3.status} ${out3.json.code || ''}`);
+        await col('settings').updateOne({}, { $set: { 'attendance.minMinutesBeforeCheckOut': 60 } });
+
+        /* ---- it never blocks a check IN ---- */
+        await col('attendances').deleteMany({ user: freeMan._id, dayKey: key });
+        const in2 = await call('GET', '/me/punch/context?movement=in', { token: hisToken });
+        const inGate = (in2.json.data?.checks || []).find((c) => c.key === 'minimumStay');
+        check('checking in is never held back by it', !inGate || inGate.passed === true,
+          JSON.stringify(inGate));
+
+        await col('attendances').deleteMany({ user: freeMan._id, dayKey: key });
+        await col('users').updateOne({ _id: freeMan._id }, { $unset: { freePunch: '' } });
+      }
+    }
   }
 
 

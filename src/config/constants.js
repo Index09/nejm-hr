@@ -167,6 +167,7 @@ const PUNCH_BLOCK = {
   DUPLICATE: 'ALREADY_CHECKED_IN',
   NOT_CHECKED_IN: 'NOT_CHECKED_IN_YET',
   ALREADY_CHECKED_OUT: 'ALREADY_CHECKED_OUT',
+  TOO_SOON: 'PUNCH_OUT_TOO_SOON',
   NO_LOCATION: 'LOCATION_REQUIRED',
   DEVICE_NOT_BOUND: 'DEVICE_NOT_BOUND',
 };
@@ -177,6 +178,9 @@ const PUNCH_BLOCK = {
  * refusal must never be worded from that label.
  */
 const PUNCH_BLOCK_MESSAGE = {
+  /* the earliest he may leave is appended by the engine, which is the
+     only part of this that is not knowable up front */
+  PUNCH_OUT_TOO_SOON: 'لا يمكن تسجيل الانصراف الآن',
   USER_NOT_ACTIVE: 'حسابك غير مفعّل — راجع الموارد البشرية',
   USER_ON_LEAVE: 'أنت في إجازة معتمدة، لا يمكن تسجيل الحضور',
   NO_PROJECT_ASSIGNED: 'لا يوجد موقع مسند لك',

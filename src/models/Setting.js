@@ -20,6 +20,17 @@ const settingSchema = new Schema(
       requirePhotoOnManual: { type: Boolean, default: true },
       /** Lock each account to one phone; a new phone needs an approved request. */
       bindAccountToDevice: { type: Boolean, default: true },
+      /**
+       * How long a man must be on site before he may check out.
+       *
+       * A phone in a pocket checks in and out again in the same breath —
+       * a mis-tap, or a man who walks to the gate to see if the app works.
+       * That writes a day worked of two minutes, and the row looks
+       * deliberate afterwards.
+       *
+       * 0 turns it off entirely.
+       */
+      minMinutesBeforeCheckOut: { type: Number, default: 60, min: 0, max: 720 },
     },
 
     alerts: {

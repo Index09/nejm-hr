@@ -318,6 +318,20 @@ async function main() {
     dup.status === 400 && dup.json.code === 'ALREADY_CHECKED_IN', dup.json.code);
 
   // --- check out ---
+  /*
+   * Wind his check-in back over the hour first.
+   *
+   * A man may no longer check out the minute he checks in — see
+   * `minMinutesBeforeCheckOut`. This test is about whether check-OUT
+   * works, not about that rule (which has its own section), so it puts
+   * him where a real man would be: an hour into his shift.
+   */
+  /* a local handle: the file's own `Attendance` is declared further down,
+     so at this point it is still in the temporal dead zone */
+  await req('src/models/Attendance').updateOne(
+    { user: electrician._id, 'checkIn.at': { $ne: null }, 'checkOut.at': null },
+    { $set: { 'checkIn.at': new Date(Date.now() - 65 * 60 * 1000) } }
+  );
   const out = await call('POST', '/me/punch/out', {
     token: tokens.electrician, body: { lat: waha.location.lat, lng: waha.location.lng },
   });

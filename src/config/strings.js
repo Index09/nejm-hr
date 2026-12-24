@@ -25,6 +25,7 @@ const punchBlock = {
     ALREADY_CHECKED_OUT: 'سجّلت انصرافك بالفعل اليوم',
     LOCATION_REQUIRED: 'فعّل الموقع (GPS) حتى نتحقق من وجودك في الموقع',
     DEVICE_NOT_BOUND: 'هذا الجهاز غير مرتبط بحسابك — قدّم طلب تفعيل جهاز',
+    PUNCH_OUT_TOO_SOON: 'لا يمكن تسجيل الانصراف قبل',
     PHOTO_REQUIRED: 'الصورة مطلوبة',
   },
   en: {
@@ -41,6 +42,7 @@ const punchBlock = {
     ALREADY_CHECKED_OUT: 'You have already checked out today',
     LOCATION_REQUIRED: 'Turn on location (GPS) so we can confirm you are on site',
     DEVICE_NOT_BOUND: 'This phone is not linked to your account — raise a device request',
+    PUNCH_OUT_TOO_SOON: 'You cannot check out before',
     PHOTO_REQUIRED: 'A photo is required',
   },
 };
@@ -61,6 +63,7 @@ const checkLabel = {
     sequenceIn: 'غير مكرر',
     sequenceOut: 'لديك حضور مفتوح',
     device: 'الجهاز مفعّل',
+    minimumStay: 'مضى وقت كافٍ على حضورك',
   },
   en: {
     active: 'Active employee',
@@ -76,6 +79,7 @@ const checkLabel = {
     sequenceIn: 'Not a duplicate',
     sequenceOut: 'You have an open check-in',
     device: 'Phone is linked',
+    minimumStay: 'Long enough since check-in',
   },
 };
 

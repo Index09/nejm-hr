@@ -29,6 +29,7 @@ const {
   USER_STATUS,
   WEEK_DAYS,
   NOTIFICATION_TYPE,
+  PUNCH_BLOCK,
 } = require('../config/constants');
 
 /* ------------------------------------------------------------------
@@ -203,7 +204,26 @@ async function doPunch(req, res, movement) {
   });
 
   if (!result.allowed) {
-    throw ApiError.badRequest(result.blockedBy.message, result.blockedBy.code, result.checks);
+    /*
+     * 409 for too-soon, 400 for the rest.
+     *
+     * Every other refusal says the punch was wrong — wrong place, wrong
+     * day, wrong account. This one says it was merely early: the request
+     * is correct and will succeed unchanged once the clock catches up,
+     * which is what a conflict means and what lets a client retry it
+     * instead of making the man fix something.
+     */
+    const tooSoon = result.blockedBy.code === PUNCH_BLOCK.TOO_SOON;
+    const detail = tooSoon
+      ? [{ field: 'checkOut', message: result.blockedBy.message,
+        allowedAt: result.blockedBy.allowedAt,
+        allowedAtLabel: result.blockedBy.allowedAtLabel,
+        remainingMinutes: result.blockedBy.remainingMinutes,
+        minMinutes: result.blockedBy.minMinutes }]
+      : result.checks;
+    throw tooSoon
+      ? ApiError.conflict(result.blockedBy.message, result.blockedBy.code, detail)
+      : ApiError.badRequest(result.blockedBy.message, result.blockedBy.code, detail);
   }
 
   const record =
