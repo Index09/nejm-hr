@@ -1908,6 +1908,79 @@ async function main() {
   }
 
 
+  /* ================================================================
+   * 19. A PUNCH WITH NO SITE AT ALL
+   * ================================================================ */
+  section('punch: a man excused the geofence who holds no site');
+
+  {
+    const shiftRows = await col('shifts').find({}).toArray();
+    const worksToday = shiftRows.filter((s) => time.shiftForDay(s, today)).map((s) => s._id);
+    const loose = await col('users').findOne({ status: 'active', shift: { $in: worksToday } });
+
+    if (!loose) {
+      check('somebody is rostered today to test with (skipped)', true, 'nobody');
+    } else {
+      /*
+       * The live shape that produced the 500: the site check waived AND no
+       * assigned site to name. Every other read of `result.project` guarded
+       * for this; the response did not, and it threw AFTER the row had been
+       * written — so he was checked in, told it failed, then refused as a
+       * duplicate when he tried again.
+       */
+      await col('users').updateOne({ _id: loose._id },
+        { $set: { freePunch: { anywhere: true, anytime: true }, projects: [] } });
+      await col('attendances').deleteMany({ user: loose._id });
+      await col('leaves').deleteMany({ user: loose._id });
+
+      const his = await call('POST', '/auth/login',
+        { body: { identifier: loose.accountNumber, password: seedPassword } });
+      const t = his.json.data?.token;
+      check('he can sign in', Boolean(t), `${his.status}`);
+
+      if (t) {
+        const AT = { lat: 24.7136, lng: 46.6753, place: 'مستودع الرياض' };
+        const first = await call('POST', '/me/punch/in', { token: t, body: AT });
+        eq('his punch is accepted, not a 500', first.status, 200);
+        eq('the day belongs to no site, and says so plainly',
+          first.json.data?.project, null);
+        eq('and where he says he is comes back instead',
+          first.json.data?.place, 'مستودع الرياض');
+        eq('it is a fresh punch, not a replay', first.json.data?.replayed, false);
+        check('the waiver is reported, so the screen can say why he got through',
+          Boolean(first.json.data?.freePunch), JSON.stringify(first.json.data?.freePunch));
+
+        const key = first.json.data?.attendance?.dayKey;
+        const row = await col('attendances').findOne({ user: loose._id, dayKey: key });
+        check('and the row really is written', Boolean(row?.checkIn?.at), 'no check-in');
+
+        /* ---- he taps again, as he would after a failure ---- */
+        const again = await call('POST', '/me/punch/in', { token: t, body: AT });
+        eq('tapping again is answered, not refused', again.status, 200);
+        eq('and it is marked as a replay', again.json.data?.replayed, true);
+        eq('of the very same record', again.json.data?.attendance?.id,
+          first.json.data?.attendance?.id);
+        eq('the check-in time is the FIRST one, not a new stamp',
+          again.json.data?.attendance?.checkInAt,
+          first.json.data?.attendance?.checkInAt);
+        eq('no second row was written',
+          await col('attendances').countDocuments({ user: loose._id, dayKey: key }), 1);
+
+        /* ---- a real second punch, hours later, is still refused ---- */
+        await col('attendances').updateOne({ user: loose._id, dayKey: key },
+          { $set: { 'checkIn.at': new Date(Date.now() - 3 * 60 * 60 * 1000) } });
+        const later = await call('POST', '/me/punch/in', { token: t, body: AT });
+        check('a genuine second punch hours later is still a duplicate',
+          later.status === 400 && later.json.code === 'ALREADY_CHECKED_IN',
+          `${later.status} ${later.json.code}`);
+
+        await col('attendances').deleteMany({ user: loose._id });
+        await col('users').updateOne({ _id: loose._id }, { $unset: { freePunch: '' } });
+      }
+    }
+  }
+
+
   /* ---- done ---- */
   server.close();
   await mongoose.disconnect();

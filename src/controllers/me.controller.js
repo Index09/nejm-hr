@@ -1,5 +1,12 @@
 const User = require('../models/User');
 const Attendance = require('../models/Attendance');
+
+/*
+ * How long a repeated, identical punch is treated as a retry of the first
+ * rather than a new one. Long enough to cover a failed response and a man
+ * tapping again; far short of any real second punch.
+ */
+const RETRY_WINDOW_MS = 2 * 60 * 1000;
 const Request = require('../models/Request');
 const Leave = require('../models/Leave');
 const Notification = require('../models/Notification');
@@ -203,7 +210,32 @@ async function doPunch(req, res, movement) {
     lang: req.lang,
   });
 
+  /*
+   * A punch that was written but never reached the phone.
+   *
+   * The row is saved before the response is built, so anything that throws
+   * in between leaves a man checked in whose app was told it failed. He
+   * taps again, is refused as a duplicate, and is stuck: recorded,
+   * disbelieved and locked out. That is exactly how this was found.
+   *
+   * So an identical punch repeated within RETRY_WINDOW_MS is answered with
+   * the record that already exists, rather than an error. Nothing is
+   * written twice — the stored stamp is replayed as it stands. A genuine
+   * second punch comes hours later and is still refused.
+   */
+  let replay = null;
   if (!result.allowed) {
+    const retryCode = movement === MOVEMENT.IN
+      ? PUNCH_BLOCK.DUPLICATE
+      : PUNCH_BLOCK.ALREADY_CHECKED_OUT;
+    if (result.blockedBy.code === retryCode) {
+      const open = await Attendance.findOne({ user: user._id, dayKey: result.dayKey });
+      const stamped = movement === MOVEMENT.IN ? open?.checkIn : open?.checkOut;
+      if (stamped?.at && at - new Date(stamped.at) <= RETRY_WINDOW_MS) replay = open;
+    }
+  }
+
+  if (!result.allowed && !replay) {
     /*
      * 409 for too-soon, 400 for the rest.
      *
@@ -226,9 +258,9 @@ async function doPunch(req, res, movement) {
       : ApiError.badRequest(result.blockedBy.message, result.blockedBy.code, detail);
   }
 
-  const record =
-    result.record ||
-    (await engine.ensureRecord({
+  const record = replay
+    || result.record
+    || (await engine.ensureRecord({
       user,
       dayKey: result.dayKey,
       day: result.day,
@@ -236,7 +268,12 @@ async function doPunch(req, res, movement) {
       project: result.project,
     }));
 
-  const photo = await storage.saveImage(req.body.selfie || req.body.photo, 'punches');
+  /* a replay writes nothing, so it needs no new photo either */
+  const photo = replay
+    ? null
+    : await storage.saveImage(req.body.selfie || req.body.photo, 'punches');
+
+  const stored = replay && (movement === MOVEMENT.IN ? replay.checkIn : replay.checkOut);
 
   const stamp = {
     at,
@@ -251,28 +288,34 @@ async function doPunch(req, res, movement) {
       : {}),
   };
 
-  if (movement === MOVEMENT.IN) {
-    /* A man excused the geofence can punch with no site in range at all,
-       so the day may legitimately belong to no project. Only overwrite
-       when the gate actually found one. */
-    if (result.project) record.project = result.project._id;
-    record.checkIn = stamp;
-  } else {
-    record.checkOut = stamp;
+  if (!replay) {
+    if (movement === MOVEMENT.IN) {
+      /* A man excused the geofence can punch with no site in range at all,
+         so the day may legitimately belong to no project. Only overwrite
+         when the gate actually found one. */
+      if (result.project) record.project = result.project._id;
+      record.checkIn = stamp;
+    } else {
+      record.checkOut = stamp;
+    }
+    record.source = ATTENDANCE_SOURCE.APP;
+    engine.recalculate(record, result.day);
+    await record.save();
   }
-  record.source = ATTENDANCE_SOURCE.APP;
-  engine.recalculate(record, result.day);
-  await record.save();
 
-  audit.log(req, {
-    action: `attendance.${movement}`,
-    entity: 'Attendance',
-    entityId: record._id,
-    entityCode: user.code,
-    summary: `${user.name} ${movement === MOVEMENT.IN ? 'checked in' : 'checked out'} at ${
-      result.project ? `${result.project.name} (${result.distance} m)` : stamp.place || 'free punch'
-    }${result.freePunch ? ' — free punch' : ''}`,
-  });
+  /* a replay is not a punch; it already has its audit line from the first
+     attempt, and logging it again would invent a movement he never made */
+  if (!replay) {
+    audit.log(req, {
+      action: `attendance.${movement}`,
+      entity: 'Attendance',
+      entityId: record._id,
+      entityCode: user.code,
+      summary: `${user.name} ${movement === MOVEMENT.IN ? 'checked in' : 'checked out'} at ${
+        result.project ? `${result.project.name} (${result.distance} m)` : stamp.place || 'free punch'
+      }${result.freePunch ? ' — free punch' : ''}`,
+    });
+  }
 
   return ok(
     res,
@@ -301,7 +344,22 @@ async function doPunch(req, res, movement) {
        * actually worked.
        */
       latePenalty: payrollRules.latePenalty(record.lateMinutes, settings),
-      project: { id: result.project._id, name: result.project.name },
+      /*
+       * null when the man is excused the geofence and holds no site — the
+       * write path above, the audit line and the context endpoint all
+       * already treat that as ordinary; this was the one read that did not,
+       * and it threw AFTER the row had been saved. He was checked in, told
+       * it had failed, and refused as a duplicate when he tried again.
+       */
+      project: result.project
+        ? { id: result.project._id, name: result.project.name }
+        : null,
+      /* where he says he is, since there is no site name to show him */
+      place: (stored || stamp).place || null,
+      /* true when this answered a retry rather than making a new punch,
+         so the app can tell "done" from "done just now" */
+      replayed: Boolean(replay),
+      freePunch: result.freePunch || null,
       distance: result.distance,
     },
     movement === MOVEMENT.IN ? 'تم تسجيل الحضور' : 'تم تسجيل الانصراف'

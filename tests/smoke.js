@@ -314,8 +314,29 @@ async function main() {
   const dup = await call('POST', '/me/punch/in', {
     token: tokens.electrician, body: { lat: waha.location.lat, lng: waha.location.lng },
   });
-  check('a second check-in is refused as duplicate',
-    dup.status === 400 && dup.json.code === 'ALREADY_CHECKED_IN', dup.json.code);
+  /*
+   * Tapping again straight away is a RETRY, not a duplicate: the row is
+   * saved before the response is built, so a man whose response never
+   * arrived has a punch on record and no way to know it. He gets the
+   * record back rather than an error — nothing is written twice.
+   */
+  check('tapping check-in again at once replays the first punch',
+    dup.status === 200 && dup.json.data?.replayed === true,
+    `${dup.status} ${dup.json.code || ''} replayed=${dup.json.data?.replayed}`);
+  check('and it is the same record, with the same stamp',
+    dup.json.data?.attendance?.checkInAt === good.json.data?.attendance?.checkInAt,
+    `${dup.json.data?.attendance?.checkInAt} vs ${good.json.data?.attendance?.checkInAt}`);
+
+  /* a GENUINE second punch, long after, is still refused */
+  await req('src/models/Attendance').updateOne(
+    { user: electrician._id, dayKey: good.json.data?.attendance?.dayKey },
+    { $set: { 'checkIn.at': new Date(Date.now() - 3 * 60 * 60 * 1000) } }
+  );
+  const dupLater = await call('POST', '/me/punch/in', {
+    token: tokens.electrician, body: { lat: waha.location.lat, lng: waha.location.lng },
+  });
+  check('a second check-in hours later is still refused as duplicate',
+    dupLater.status === 400 && dupLater.json.code === 'ALREADY_CHECKED_IN', dupLater.json.code);
 
   // --- check out ---
   /*
@@ -341,8 +362,22 @@ async function main() {
   const outAgain = await call('POST', '/me/punch/out', {
     token: tokens.electrician, body: { lat: waha.location.lat, lng: waha.location.lng },
   });
-  check('a second check-out is refused',
-    outAgain.status === 400 && outAgain.json.code === 'ALREADY_CHECKED_OUT', outAgain.json.code);
+  check('tapping check-out again at once replays it too',
+    outAgain.status === 200 && outAgain.json.data?.replayed === true,
+    `${outAgain.status} ${outAgain.json.code || ''} replayed=${outAgain.json.data?.replayed}`);
+  check('with the original check-out time, not a new one',
+    outAgain.json.data?.attendance?.checkOutAt === out.json.data?.attendance?.checkOutAt,
+    `${outAgain.json.data?.attendance?.checkOutAt}`);
+
+  await req('src/models/Attendance').updateOne(
+    { user: electrician._id, dayKey: out.json.data?.attendance?.dayKey },
+    { $set: { 'checkOut.at': new Date(Date.now() - 3 * 60 * 60 * 1000) } }
+  );
+  const outLater = await call('POST', '/me/punch/out', {
+    token: tokens.electrician, body: { lat: waha.location.lat, lng: waha.location.lng },
+  });
+  check('a second check-out hours later is still refused',
+    outLater.status === 400 && outLater.json.code === 'ALREADY_CHECKED_OUT', outLater.json.code);
 
   // --- locked site ---
   const guard = await User.findOne({ code: 'EMP-1107' });
